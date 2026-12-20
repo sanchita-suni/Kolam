@@ -28,8 +28,14 @@ class PiperSynth:
         if not path.is_file():
             raise FileNotFoundError(f"Piper voice '{self.name}' is not in {path.parent}. Run:  python app/setup_models.py")
         self._voice = PiperVoice.load(str(path))
-        self._config = SynthesisConfig(length_scale=length_scale or config.TTS_LENGTH_SCALE, volume=config.TTS_VOLUME)
+        self._make_config = SynthesisConfig
+        self._length_scale = length_scale or config.TTS_LENGTH_SCALE
+        self._config = SynthesisConfig(length_scale=self._length_scale, volume=config.TTS_VOLUME)
         self.rate = int(self._voice.config.sample_rate)
+
+    def set_speed(self, speed: float) -> None:
+        """1.0 is the normal speaking rate; 1.3 is 30 % faster."""
+        self._config = self._make_config(length_scale=self._length_scale / speed, volume=config.TTS_VOLUME)
 
     def __call__(self, text: str) -> np.ndarray:
         parts = [chunk.audio_float_array for chunk in self._voice.synthesize(text, syn_config=self._config)]
@@ -92,6 +98,29 @@ def make_beep(rate: int, freq: float = 880.0, seconds: float = 0.18, volume: flo
     return (tone * env).astype(np.float32)
 
 
+def _tone(rate: int, freqs, seconds: float, volume: float = 0.22) -> np.ndarray:
+    """A tone that glides through the given frequencies (one frequency = steady)."""
+    n = int(rate * seconds)
+    freq = np.interp(np.linspace(0, 1, n), np.linspace(0, 1, len(freqs)), freqs)
+    tone = np.sin(2 * np.pi * np.cumsum(freq) / rate) * volume
+    ramp = max(1, int(rate * 0.012))
+    env = np.ones(n)
+    env[:ramp] = np.linspace(0, 1, ramp)
+    env[-ramp:] = np.linspace(1, 0, ramp)
+    return (tone * env).astype(np.float32)
+
+
+def make_earcons(rate: int) -> dict:
+    """open: rising (microphone on)   close: falling (microphone off)
+    ok: short and high (command recognised)   low: nothing understood"""
+    return {
+        "open": _tone(rate, (520, 880), 0.16),
+        "close": _tone(rate, (880, 520), 0.16),
+        "ok": _tone(rate, (1175,), 0.07),
+        "low": _tone(rate, (196,), 0.28, volume=0.3),
+    }
+
+
 class Speaker(threading.Thread):
     BLOCK_S = 0.04
 
@@ -108,11 +137,34 @@ class Speaker(threading.Thread):
         self._busy = False
         self._running = True
         self._beep = make_beep(sink.rate)
+        self._earcons = make_earcons(sink.rate)
+        self.volume = 1.0               # gain on everything played (louder / softer)
+        self.speed = 1.0                # speaking rate (faster / slower)
         self._gap = np.zeros(int(sink.rate * 0.12), dtype=np.float32)
 
     # ------------------------------------------------------------------ API
-    def say(self, text: str, tag: str) -> None:
-        self._submit("text", text, tag, None)
+    def say(self, text: str, tag: str, earcon: str | None = None) -> None:
+        """Speak; with earcon, that tone is played first as part of the same item."""
+        self._submit("text", (self._earcons.get(earcon), text), tag, None)
+
+    def earcon(self, name: str) -> None:
+        """Play a tone on its own (cuts off whatever is playing)."""
+        self._submit("audio", self._earcons[name], None, None)
+
+    def change_volume(self, direction: int) -> float:
+        factor = config.VOLUME_STEP if direction > 0 else 1 / config.VOLUME_STEP
+        self.volume = round(min(config.VOLUME_MAX, max(config.VOLUME_MIN, self.volume * factor)), 3)
+        return self.volume
+
+    def change_speed(self, direction: int) -> float:
+        speed = self.speed + (config.RATE_STEP if direction > 0 else -config.RATE_STEP)
+        speed = round(min(config.RATE_MAX, max(config.RATE_MIN, speed)), 3)
+        if speed != self.speed and hasattr(self.synth, "set_speed"):
+            self.synth.set_speed(speed)
+            with self._cache_lock:
+                self._cache.clear()     # cached sentences were made at the old speed
+        self.speed = speed
+        return self.speed
 
     def beep(self, timeout: float = 2.0) -> None:
         """Play the record beep and wait until it has finished."""
@@ -177,7 +229,10 @@ class Speaker(threading.Thread):
             if gen != self._generation:
                 self.sink.flush()
                 return False
-            self.sink.write(audio[start:start + step])
+            block = audio[start:start + step]
+            if self.volume != 1.0:
+                block = np.clip(block * self.volume, -1.0, 1.0).astype(np.float32)
+            self.sink.write(block)
         return gen == self._generation
 
     def run(self):
@@ -196,7 +251,10 @@ class Speaker(threading.Thread):
                 if kind == "audio":
                     completed = self._play(payload, gen)
                 else:
-                    sentences = self._sentences(payload)
+                    tone, text = payload
+                    if tone is not None and not self._play(np.concatenate([tone, self._gap]), gen):
+                        completed = False
+                    sentences = self._sentences(text) if completed else []
                     for n, sentence in enumerate(sentences):
                         if gen != self._generation:
                             completed = False

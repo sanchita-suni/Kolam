@@ -1,310 +1,356 @@
-"""Exam state machine: every transition, the counters and the final hash."""
-import hashlib
-
+"""The voice-controlled exam flow: commands, dictation, confirms, lines."""
 import pytest
 
+import conftest  # noqa: F401 - puts app/ on the path
 from kolam import machine as m
-from kolam.machine import (
-    ANSWERING, EXPLORING, QUESTION, REVIEW, SUBMITTED,
-    Beep, ExamMachine, Finish, Log, Say, StartRecording, StopRecording,
-)
+from kolam.formatter import FORMATTER_VERSION, Formatted, format_line, safe_format
+
+LABELS = {n: f"part {n}" for n in range(1, 10)}
+AMBIGUOUS = "R two into R three divided by R two plus R three"
+
+
+class Session:
+    """Drives a machine and keeps what it said and logged."""
+
+    def __init__(self, **kwargs):
+        self.mc = m.ExamMachine("What is the total resistance?", LABELS, **kwargs)
+        self.t = 0.0
+        self.actions = []
+        self.last = self.mc.start(self.t)
+        self.actions += self.last
+
+    def say(self, text, dt=2.0):
+        self.t += dt
+        self.last = self.mc.utterance(text, self.t)
+        self.actions += self.last
+        return self
+
+    def touch(self, pad):
+        self.t += 1.0
+        self.last = self.mc.gesture("double_tap", pad, self.t)
+        self.actions += self.last
+        return self
+
+    @property
+    def spoken(self):
+        return " ".join(a.text for a in self.last if isinstance(a, m.Say))
+
+    @property
+    def earcons(self):
+        return [a.name for a in self.last if isinstance(a, m.Earcon)]
+
+    def logs(self, event, actions=None):
+        return [a.data for a in (self.actions if actions is None else actions)
+                if isinstance(a, m.Log) and a.event == event]
+
+    @property
+    def formatted(self):
+        return [line.formatted for line in self.mc.lines]
+
+
+def answering(*lines):
+    s = Session().say("start answer")
+    for n, line in enumerate(lines):
+        if n:
+            s.say("new line")
+        s.say(line)
+    return s
+
+
+# ------------------------------------------------------------------ the flow
+def test_start_reads_the_question_then_exploring():
+    s = Session()
+    assert s.mc.state == m.QUESTION and "What is the total resistance?" in s.spoken
+    tag = next(a.tag for a in s.last if isinstance(a, m.Say))
+    s.mc.speech_finished(tag, True, 5.0)
+    assert s.mc.state == m.EXPLORING
+
+
+def test_full_session_question_to_submitted():
+    s = Session()
+    s.touch(5).say("list the parts").say("start answer")
+    assert s.mc.state == m.ANSWERING
+    s.say("R two and R three are in parallel").say("new line").say("the total is six ohms")
+    assert s.formatted == ["R₂ and R₃ are in parallel.", "The total is 6 Ω."]
+    s.say("done")
+    assert s.mc.state == m.REVIEW
+    assert "Line 1: R 2 and R 3 are in parallel." in s.spoken and s.spoken.endswith(m.REVIEW_OPTIONS)
+    s.say("submit")
+    assert s.mc.state == m.REVIEW and s.spoken == m.CONFIRM_SUBMIT
+    s.say("yes")
+    assert s.mc.state == m.SUBMITTED
+    finish = next(a for a in s.last if isinstance(a, m.Finish))
+    assert finish.lines == ({"transcript": "R two and R three are in parallel",
+                             "formatted": "R₂ and R₃ are in parallel."},
+                            {"transcript": "the total is six ohms", "formatted": "The total is 6 Ω."})
+    assert finish.sha256 == m.answer_sha256(list(finish.lines)) and finish.labels_heard == 1
+    states = [(d["from"], d["to"]) for d in s.logs("state")]
+    assert states == [(None, m.QUESTION), (m.QUESTION, m.EXPLORING), (m.EXPLORING, m.ANSWERING),
+                      (m.ANSWERING, m.REVIEW), (m.REVIEW, m.SUBMITTED)]
+
+
+def test_pads_speak_in_every_state():
+    s = Session()
+    for step in ("start answer", "the total is six ohms", "done", "submit", "yes"):
+        s.touch(4)
+        assert s.spoken == "part 4"
+        s.say(step)
+    assert s.mc.state == m.SUBMITTED
+    assert s.touch(9).spoken == "part 9" and s.mc.labels_heard == 6
+
+
+def test_list_the_parts_gives_every_part_with_its_position():
+    s = Session().say("list the parts")
+    assert s.spoken.startswith("Top left: part 7. Top middle: part 8. Top right: part 9. Middle left: part 4.")
+    assert s.spoken.endswith("Bottom left: part 1. Bottom middle: part 2. Bottom right: part 3.")
+    assert s.earcons == ["ok"]
 
-LABELS = {n: f"label {n}" for n in range(1, 10)}
-Q = "What does the switch do?"
 
+# ------------------------------------------------------ command or dictation
+def test_unknown_utterance_outside_answering_gets_the_help_hint_and_low_tone():
+    for prepare in ((), ("start answer", "the total is six ohms", "done")):
+        s = Session()
+        for step in prepare:
+            s.say(step)
+        state = s.mc.state
+        s.say("what on earth is this thing")
+        assert s.spoken == "Sorry, I didn't catch that. Say help to hear what you can say."
+        assert s.earcons == ["low"] and s.mc.state == state and len(s.mc.lines) == len(prepare[1:2])
+
+
+def test_nothing_heard_plays_the_low_tone_and_changes_nothing():
+    s = answering("the total is six ohms").say("")
+    assert s.earcons == ["low"] and s.spoken == "" and len(s.mc.lines) == 1
 
-def new():
-    return ExamMachine(Q, LABELS)
 
+def test_long_utterance_with_a_command_word_is_dictation_when_answering():
+    s = answering("so I submit that R is six ohms")
+    assert s.mc.state == m.ANSWERING and s.mc.pending is None
+    assert s.mc.lines[0].transcript == "so I submit that R is six ohms"
+    assert s.formatted == ["So I submit that R is 6 Ω."]
+    s.say("and then I am done with the first part I think")
+    assert s.mc.state == m.ANSWERING and len(s.mc.lines) == 1          # continued the same line
 
-def of(actions, cls):
-    return [a for a in actions if isinstance(a, cls)]
 
+def test_transcript_is_kept_word_for_word_next_to_the_formatted_line():
+    said = "um so the the current is twelve volts divided by six ohms equals two amperes"
+    s = answering(said)
+    line = s.mc.lines[0]
+    assert line.transcript == said                                       # untouched, fillers and all
+    assert line.formatted == "So the current is 12 V / 6 Ω = 2 A."
+    log = s.logs("answer_line")[-1]
+    assert (log["transcript"], log["formatted"], log["formatter_version"]) == (said, line.formatted, FORMATTER_VERSION)
+
 
-def one(actions, cls):
-    found = of(actions, cls)
-    assert len(found) == 1, f"expected one {cls.__name__}, got {actions}"
-    return found[0]
+def test_talks_continue_the_line_until_new_line():
+    s = Session().say("start answer").say("the total is").say("six ohms")
+    assert s.formatted == ["The total is 6 Ω."]
+    s.say("next step").say("the current is two amps")
+    assert s.formatted == ["The total is 6 Ω.", "The current is 2 A."]
 
+
+def test_new_line_cue_inside_dictation_splits_lines():
+    s = Session().say("start answer").say("the total is six ohms, new line, the current is two amps next step")
+    assert s.formatted == ["The total is 6 Ω.", "The current is 2 A."]
+    assert "Line 1:" in s.spoken and "Line 2:" in s.spoken
+    s.say("power is twelve watts")
+    assert len(s.mc.lines) == 3                                          # the trailing cue closed line 2
 
-def logs(actions, event):
-    return [a for a in actions if isinstance(a, Log) and a.event == event]
 
+def test_dictation_is_read_back_as_maths_speech():
+    s = answering("V equals I times R")
+    assert s.spoken == "Line 1: V equals I times R."
 
-def to_exploring(mc, t=0.0):
-    say = one(mc.start(t), Say)
-    mc.speech_finished(say.tag, True, t + 5)
-    assert mc.state == EXPLORING
-    return mc
 
+def test_yes_or_no_with_nothing_pending_is_dictation_when_answering():
+    s = answering("is the lamp lit").say("new line").say("yes")
+    assert [line.transcript for line in s.mc.lines] == ["is the lamp lit", "yes"]
 
-def to_recording(mc, t=10.0, via="space"):
-    acts = mc.space(t) if via == "space" else mc.command(m.CMD_ANSWER, t)
-    prompt = one(acts, Say)
-    acts = mc.speech_finished(prompt.tag, True, t + 1)
-    assert (mc.state, mc.phase) == (ANSWERING, "recording")
-    return acts
 
+def test_commands_not_valid_in_the_state_are_refused():
+    s = Session().say("submit")
+    assert s.earcons == ["low"] and "start answer" in s.spoken and s.mc.state == m.QUESTION
+    s = answering("the total is six ohms").say("submit")
+    assert s.earcons == ["low"] and s.spoken.startswith("Say done first") and s.mc.state == m.ANSWERING
+    s = Session().say("start answer").say("done")
+    assert s.mc.state == m.ANSWERING and "not said an answer yet" in s.spoken
 
-def to_review(mc, text="The switch opens the circuit. The lamp goes off.", t=10.0):
-    to_recording(mc, t)
-    mc.space(t + 5)
-    acts = mc.recording_done(text, t + 6)
-    assert mc.state == REVIEW
-    return acts
 
+# ------------------------------------------------------------------ confirms
+@pytest.mark.parametrize("reply", ["no", "cancel", "wait, not yet", "yes please submit it right now thanks", "submit"])
+def test_anything_but_yes_cancels_submit(reply):
+    s = answering("the total is six ohms").say("done").say("submit").say(reply)
+    assert s.mc.state == m.REVIEW and s.mc.pending is None
+    assert s.spoken == m.CANCELLED and len(s.mc.lines) == 1
+    assert s.logs("confirm")[-1]["confirmed"] is False
+    assert not any(isinstance(a, m.Finish) for a in s.actions)
 
-# ------------------------------------------------------------ question phase
-def test_start_speaks_the_question_from_the_plate():
-    mc = new()
-    acts = mc.start(100.0)
-    say = one(acts, Say)
-    assert mc.state == QUESTION and say.kind == "question" and Q in say.text
 
+@pytest.mark.parametrize("reply", ["yes", "Yes.", "yeah", "yes please"])
+def test_yes_confirms_submit(reply):
+    s = answering("the total is six ohms").say("done").say("submit").say(reply)
+    assert s.mc.state == m.SUBMITTED and s.logs("confirm")[-1]["confirmed"] is True
 
-def test_question_finishing_moves_to_exploring():
-    mc = to_exploring(new())
-    assert mc.state == EXPLORING
 
+def test_start_again_needs_yes_and_no_keeps_the_answer():
+    s = answering("the total is six ohms", "the current is two amps").say("start again")
+    assert "Say yes to clear it" in s.spoken and len(s.mc.lines) == 2
+    s.say("no")
+    assert len(s.mc.lines) == 2 and s.spoken == m.CANCELLED
+    s.say("start again").say("yes")
+    assert s.mc.lines == [] and s.mc.state == m.ANSWERING and s.mc.edits == 1
+    assert len(s.logs("answer_cleared")[0]["lines"]) == 2               # what was cleared stays in the log
 
-def test_stale_speech_tag_does_nothing():
-    mc = new()
-    mc.start(0.0)
-    assert mc.speech_finished("question#999", True, 1.0) == []
-    assert mc.state == QUESTION
 
+def test_delete_line_needs_yes_and_cancel_works():
+    s = answering("line a", "line b", "line c").say("delete line two")
+    assert s.spoken == "Delete line 2? Say yes to delete it, or no to keep it."
+    s.say("no")
+    assert len(s.mc.lines) == 3
+    s.say("delete line two").say("yes")
+    assert [line.transcript for line in s.mc.lines] == ["line a", "line c"] and s.mc.edits == 1
+    assert s.logs("line_deleted")[0]["transcript"] == "line b"
+    s.say("delete the last line").say("yes")
+    assert [line.transcript for line in s.mc.lines] == ["line a"]
+
+
+def test_a_pending_confirm_never_swallows_dictation_into_the_answer():
+    s = answering("the total is six ohms").say("start again").say("the current is two amps")
+    assert [line.transcript for line in s.mc.lines] == ["the total is six ohms"] and s.spoken == m.CANCELLED
 
-def test_gesture_during_question_starts_exploring_and_speaks_label():
-    mc = new()
-    mc.start(0.0)
-    say = one(mc.gesture("double_tap", 5, 1.0), Say)
-    assert mc.state == EXPLORING
-    assert (say.kind, say.pad, say.text) == ("label", 5, "label 5")
-    assert mc.labels_heard == 1
 
+# -------------------------------------------------------------- editing lines
+def test_change_line_replaces_it_with_the_next_talk_and_reads_it_back():
+    s = answering("the total is five ohms", "the current is two amps").say("change line one")
+    assert s.spoken == "Say the new line 1." and s.mc.waiting_for == "new line 1"
+    s.say("the total is six ohms")
+    assert s.formatted == ["The total is 6 Ω.", "The current is 2 A."]
+    assert s.spoken == "Line 1: the total is 6 ohms." and s.mc.edits == 1
+    assert s.logs("line_replaced")[0]["old_transcript"] == "the total is five ohms"
 
-# ---------------------------------------------------------------- exploring
-def test_each_gesture_speaks_its_label_and_is_counted():
-    mc = to_exploring(new())
-    for n, pad in enumerate((1, 9, 9, 4), start=1):
-        say = one(mc.gesture("hold", pad, 6.0 + n), Say)
-        assert say.text == LABELS[pad] and mc.labels_heard == n
-    assert mc.last_pad == 4
+
+def test_change_the_last_line_works_in_review_and_stays_in_review():
+    s = answering("the total is five ohms").say("done").say("change the last line").say("the total is six ohms")
+    assert s.mc.state == m.REVIEW and s.formatted == ["The total is 6 Ω."]
+    assert s.spoken == f"Line 1: the total is 6 ohms. {m.REVIEW_OPTIONS}"
+
 
-
-def test_repeat_question_while_exploring():
-    mc = to_exploring(new())
-    say = one(mc.command(m.CMD_REPEAT, 7.0), Say)
-    assert Q in say.text and mc.state == EXPLORING
-
-
-@pytest.mark.parametrize("via", ["space", "voice"])
-def test_answer_trigger_prompts_then_beeps_then_records(via):
-    mc = to_exploring(new())
-    acts = mc.space(10.0) if via == "space" else mc.command(m.CMD_ANSWER, 10.0)
-    assert (mc.state, mc.phase) == (ANSWERING, "prompt")
-    prompt = one(acts, Say)
-    assert of(acts, StartRecording) == []           # not until the prompt has finished
-    acts = mc.speech_finished(prompt.tag, True, 11.0)
-    assert [type(a) for a in acts if not isinstance(a, Log)] == [Beep, StartRecording]
-    assert one(acts, StartRecording).mode == m.MODE_FULL
-
-
-def test_review_commands_are_ignored_while_exploring():
-    mc = to_exploring(new())
-    for cmd in (m.CMD_SUBMIT, m.CMD_START_AGAIN, m.CMD_CHANGE_LAST):
-        acts = mc.command(cmd, 7.0)
-        assert mc.state == EXPLORING and logs(acts, "command_ignored") and not of(acts, Say)
-
-
-def test_chatter_while_exploring_gets_no_reply():
-    mc = to_exploring(new())
-    assert mc.unrecognised("hmm where is the lamp", 7.0) == []
-
-
-# ---------------------------------------------------------------- answering
-def test_gestures_are_ignored_while_answering():
-    mc = to_exploring(new())
-    to_recording(mc)
-    acts = mc.gesture("hold", 3, 12.0)
-    assert of(acts, Say) == [] and logs(acts, "gesture_ignored") and mc.labels_heard == 0
-
-
-def test_space_stops_recording_exactly_once():
-    mc = to_exploring(new())
-    to_recording(mc)
-    assert of(mc.space(15.0), StopRecording)
-    assert mc.phase == "transcribing"
-    assert mc.space(15.1) == []
-
-
-def test_space_during_the_prompt_does_nothing():
-    mc = to_exploring(new())
-    mc.space(10.0)
-    assert mc.space(10.2) == [] and mc.phase == "prompt"
-
-
-def test_recorder_stopping_on_silence_moves_to_transcribing():
-    mc = to_exploring(new())
-    to_recording(mc)
-    mc.recording_ended(20.0)
-    assert (mc.state, mc.phase) == (ANSWERING, "transcribing")
-
-
-def test_transcript_is_kept_word_for_word_and_read_back():
-    mc = to_exploring(new())
-    text = "um the the switch it opens the circuit"
-    acts = to_review(mc, text)
-    assert mc.transcript == text and mc.version == 1
-    ver = one(logs(acts, "transcript_version"), Log)
-    assert ver.data["text"] == text and ver.data["cause"] == "answer"
-    say = one(acts, Say)
-    assert say.kind == "readback" and text in say.text
-
-
-def test_empty_first_recording_returns_to_exploring():
-    mc = to_exploring(new())
-    to_recording(mc)
-    mc.space(12.0)
-    acts = mc.recording_done("   ", 13.0)
-    assert mc.state == EXPLORING and mc.version == 0 and one(acts, Say)
-
-
-# ------------------------------------------------------------------- review
-def test_labels_can_still_be_heard_during_review():
-    mc = to_exploring(new())
-    to_review(mc)
-    say = one(mc.gesture("hold", 2, 30.0), Say)
-    assert say.text == "label 2" and mc.state == REVIEW and mc.labels_heard == 1
-
-
-def test_repeat_question_during_review_keeps_the_answer():
-    mc = to_exploring(new())
-    to_review(mc)
-    say = one(mc.command(m.CMD_REPEAT, 30.0), Say)
-    assert Q in say.text and mc.state == REVIEW and mc.transcript and mc.edits == 0
-
-
-def test_start_again_discards_and_rerecords():
-    mc = to_exploring(new())
-    to_review(mc, "first try")
-    acts = mc.command(m.CMD_START_AGAIN, 30.0)
-    assert (mc.state, mc.phase, mc.transcript, mc.edits) == (ANSWERING, "prompt", "", 1)
-    mc.speech_finished(one(acts, Say).tag, True, 31.0)
-    acts = mc.recording_done("second try", 40.0)
-    assert mc.transcript == "second try" and mc.version == 2
-    assert one(logs(acts, "transcript_version"), Log).data["cause"] == "start_again"
-
-
-def test_change_the_last_sentence_replaces_only_the_last_sentence():
-    mc = to_exploring(new())
-    to_review(mc, "The lamps are in series. Lamp two goes off.")
-    acts = mc.command(m.CMD_CHANGE_LAST, 30.0)
-    assert mc.edits == 1 and mc.mode == m.MODE_LAST_SENTENCE
-    acts = mc.speech_finished(one(acts, Say).tag, True, 31.0)
-    assert one(acts, StartRecording).mode == m.MODE_LAST_SENTENCE
-    acts = mc.recording_done("Lamp two stays on.", 40.0)
-    assert mc.transcript == "The lamps are in series. Lamp two stays on."
-    ver = one(logs(acts, "transcript_version"), Log)
-    assert ver.data["replaced_sentence"] == "Lamp two goes off."
-    assert ver.data["heard"] == "Lamp two stays on." and ver.data["version"] == 2
-
-
-def test_change_last_sentence_of_a_one_sentence_answer_replaces_it():
-    mc = to_exploring(new())
-    to_review(mc, "no punctuation at all here")
-    acts = mc.command(m.CMD_CHANGE_LAST, 30.0)
-    mc.speech_finished(one(acts, Say).tag, True, 31.0)
-    mc.recording_done("a new one", 40.0)
-    assert mc.transcript == "a new one"
-
-
-def test_empty_rerecording_keeps_the_previous_answer():
-    mc = to_exploring(new())
-    to_review(mc, "One. Two.")
-    acts = mc.command(m.CMD_CHANGE_LAST, 30.0)
-    mc.speech_finished(one(acts, Say).tag, True, 31.0)
-    acts = mc.recording_done("", 40.0)
-    assert (mc.state, mc.transcript, mc.version) == (REVIEW, "One. Two.", 1)
-    assert "One. Two." in one(acts, Say).text
-
-
-def test_unknown_words_during_review_get_a_reprompt():
-    mc = to_exploring(new())
-    to_review(mc)
-    assert "submit" in one(mc.unrecognised("banana", 30.0), Say).text
-    assert mc.state == REVIEW
-
-
-def test_answer_command_is_ignored_during_review():
-    mc = to_exploring(new())
-    to_review(mc)
-    mc.command(m.CMD_ANSWER, 30.0)
-    assert mc.state == REVIEW
-    assert mc.space(30.0) == []
-
-
-# ------------------------------------------------------------------- submit
-def test_submit_reports_hash_time_labels_and_edits():
-    mc = new()
-    mc.start(100.0)
-    mc.gesture("double_tap", 5, 102.0)
-    mc.gesture("hold", 6, 104.0)
-    to_review(mc, "Wrong answer.", t=110.0)
-    acts = mc.command(m.CMD_START_AGAIN, 120.0)
-    mc.speech_finished(one(acts, Say).tag, True, 121.0)
-    mc.recording_done("In parallel. Lamp two goes off.", 130.0)
-    acts = mc.command(m.CMD_CHANGE_LAST, 131.0)
-    mc.speech_finished(one(acts, Say).tag, True, 132.0)
-    mc.recording_done("Lamp two stays lit.", 140.0)
-    acts = mc.command(m.CMD_SUBMIT, 163.5)
-    fin = one(acts, Finish)
-    final = "In parallel. Lamp two stays lit."
-    assert mc.state == SUBMITTED
-    assert fin.final_answer == final
-    assert fin.sha256 == hashlib.sha256(final.encode("utf-8")).hexdigest()
-    assert (fin.elapsed_s, fin.labels_heard, fin.edits) == (63.5, 2, 2)
-    log = one(logs(acts, "final_answer"), Log)
-    assert log.data["sha256"] == fin.sha256 and log.data["text"] == final and log.data["version"] == 3
-
-
-def test_nothing_happens_after_submit():
-    mc = to_exploring(new())
-    to_review(mc)
-    mc.command(m.CMD_SUBMIT, 50.0)
-    assert of(mc.gesture("hold", 1, 51.0), Say) == []
-    assert mc.space(51.0) == []
-    for cmd in (m.CMD_SUBMIT, m.CMD_START_AGAIN, m.CMD_CHANGE_LAST, m.CMD_REPEAT, m.CMD_ANSWER):
-        acts = mc.command(cmd, 52.0)
-        assert not of(acts, Say) and not of(acts, Finish)
-    assert mc.recording_done("late text", 53.0) == []
-    assert mc.state == SUBMITTED
-
-
-def test_submit_is_impossible_without_an_answer():
-    mc = to_exploring(new())
-    assert of(mc.command(m.CMD_SUBMIT, 9.0), Finish) == []
-    to_recording(mc)
-    assert of(mc.command(m.CMD_SUBMIT, 12.0), Finish) == []
-
-
-def test_every_state_change_is_logged_in_order():
-    mc2 = new()
-    all_acts = mc2.start(0.0)
-    all_acts += mc2.speech_finished(one(all_acts, Say).tag, True, 5.0)
-    a = mc2.space(10.0); all_acts += a
-    all_acts += mc2.speech_finished(one(a, Say).tag, True, 11.0)
-    all_acts += mc2.space(15.0)
-    all_acts += mc2.recording_done("Done.", 16.0)
-    all_acts += mc2.command(m.CMD_SUBMIT, 20.0)
-    path = [(a.data["to"], a.data["phase"]) for a in all_acts if isinstance(a, Log) and a.event == "state"]
-    assert path == [
-        (QUESTION, ""), (EXPLORING, ""), (ANSWERING, "prompt"), (ANSWERING, "recording"),
-        (ANSWERING, "transcribing"), (REVIEW, ""), (SUBMITTED, ""),
-    ]
-
-
-def test_split_sentences():
-    assert m.split_sentences("One. Two? Three!") == ["One.", "Two?", "Three!"]
-    assert m.split_sentences("3.5 volts is enough") == ["3.5 volts is enough"]
-    assert m.split_sentences("  ") == []
+def test_change_or_delete_a_line_that_does_not_exist():
+    s = answering("the total is six ohms").say("change line four")
+    assert s.spoken == "There is no line 4. Your answer has 1 line." and s.mc.change_target is None
+    s = Session().say("start answer").say("delete the last line")
+    assert "There is no that line" not in s.spoken and "no lines" in s.spoken and s.mc.pending is None
+
+
+def test_a_passive_command_keeps_the_change_waiting_and_another_cancels_it():
+    s = answering("the total is five ohms").say("change line one").say("read the question")
+    assert s.mc.change_target == 0
+    s.say("the total is six ohms")
+    assert s.formatted == ["The total is 6 Ω."]
+    s.say("change line one").say("new line")
+    assert s.mc.change_target is None and s.logs("change_cancelled")
+
+
+def test_read_back_reads_every_line():
+    s = answering("V equals I times R", "the current is two amps").say("read back")
+    assert s.spoken == "Your answer has 2 lines. Line 1: V equals I times R. Line 2: the current is 2 amps."
+
+
+def test_back_to_answering_from_review_adds_a_new_line():
+    s = answering("the total is six ohms").say("done").say("start answer")
+    assert s.mc.state == m.ANSWERING
+    s.say("the current is two amps")
+    assert len(s.mc.lines) == 2
+
+
+def test_nothing_changes_after_submission():
+    s = answering("the total is six ohms").say("done").say("submit").say("yes")
+    for attempt in ("start answer", "change line one", "delete line one", "start again", "submit", "more words"):
+        s.say(attempt)
+        assert s.mc.state == m.SUBMITTED and s.formatted == ["The total is 6 Ω."] and s.mc.pending is None
+    assert "Line 1" in s.say("read back").spoken
+
+
+# ------------------------------------------------------------------ ambiguity
+def test_ambiguous_line_is_asked_about_and_yes_is_logged():
+    s = answering(AMBIGUOUS)
+    assert s.formatted == ["(R₂ × R₃) / (R₂ + R₃)."] and s.mc.lines[0].ambiguous
+    assert s.spoken == ("Line 1. I wrote: R 2 times R 3, all over, R 2 plus R 3. "
+                        "Is that right? Say yes, or say the line again.")
+    s.say("yes")
+    assert s.mc.lines[0].confirmed is True and len(s.mc.lines) == 1
+    assert s.logs("ambiguity_answer")[-1] == {"line": 1, "answer": "yes", "confirmed": True,
+                                              "formatted": "(R₂ × R₃) / (R₂ + R₃)."}
+
+
+def test_saying_the_line_again_replaces_the_ambiguous_line():
+    s = answering(AMBIGUOUS).say("R two times R three all over R two plus R three")
+    assert len(s.mc.lines) == 1 and not s.mc.lines[0].ambiguous
+    assert s.mc.lines[0].transcript == "R two times R three all over R two plus R three"
+    assert s.logs("ambiguity_answer")[-1]["confirmed"] is False
+
+
+def test_no_to_an_ambiguous_line_asks_for_it_again():
+    s = answering(AMBIGUOUS).say("no")
+    assert s.spoken == "Say line 1 again." and s.mc.change_target == 0
+    s.say("R two times R three all over R two plus R three")
+    assert s.formatted == ["(R₂ × R₃) / (R₂ + R₃)."] and not s.mc.lines[0].ambiguous
+
+
+def test_unanswered_ambiguity_is_recorded_in_the_final_answer():
+    s = answering(AMBIGUOUS).say("done").say("submit").say("yes")
+    final = s.logs("final_answer")[0]
+    assert final["ambiguous_lines"] == [{"line": 1, "confirmed": None}]
+    assert final["formatter_version"] == FORMATTER_VERSION
+
+
+# ----------------------------------------------------------------- safety net
+def test_a_failed_check_keeps_the_transcript_and_logs_it():
+    def helpful(transcript):                    # a broken rule that completes the student's answer
+        return Formatted(format_line(transcript).text.rstrip(".") + " = 6 Ω.", "")
+    s = Session(formatter=lambda text: safe_format(text, formatter=helpful))
+    s.say("start answer").say("R one plus R two")
+    line = s.mc.lines[0]
+    assert line.fallback and line.formatted == line.transcript == "R one plus R two"
+    assert s.logs("formatter_fallback")[0]["reason"] == "no-additions check failed"
+    assert s.logs("answer_line")[0]["fallback"] is True
+
+
+# ------------------------------------------------------------- hash, time, help
+def test_hash_covers_transcript_and_formatted():
+    base = [{"transcript": "six ohms", "formatted": "6 Ω."}]
+    assert m.answer_sha256(base) == m.answer_sha256([dict(base[0])])
+    assert m.answer_sha256(base) != m.answer_sha256([{"transcript": "six ohms", "formatted": "6 Ω"}])
+    assert m.answer_sha256(base) != m.answer_sha256([{"transcript": "six ohm", "formatted": "6 Ω."}])
+    assert m.answer_sha256(base) != m.answer_sha256(base + base)
+
+
+def test_time_says_elapsed_and_remaining_when_there_is_a_limit():
+    s = Session().say("time", dt=95)
+    assert s.spoken == "You have used 1 minute 35 seconds."
+    s = Session(time_limit_s=600).say("time", dt=95)
+    assert s.spoken == "You have used 1 minute 35 seconds. You have 8 minutes 25 seconds left."
+    s = Session(time_limit_s=60).say("time", dt=95)
+    assert s.spoken.endswith("The time limit has passed.")
+
+
+def test_help_lists_what_is_valid_in_the_current_state():
+    s = Session().say("help")
+    assert "start answer" in s.spoken and "submit" not in s.spoken and "new line" not in s.spoken
+    s = Session().say("start answer").say("what can I say")
+    assert "new line" in s.spoken and "done" in s.spoken and "submit" not in s.spoken
+    s = answering("the total is six ohms").say("done").say("help")
+    assert "submit" in s.spoken and "change line and its number" in s.spoken
+
+
+def test_volume_rate_and_stop_actions():
+    s = Session()
+    assert m.Adjust("volume", 1) in s.say("louder").last and m.Adjust("volume", -1) in s.say("softer").last
+    assert m.Adjust("rate", 1) in s.say("faster").last and m.Adjust("rate", -1) in s.say("slower").last
+    s.say("stop")
+    assert m.StopSpeech() in s.last and s.spoken == "" and s.earcons == ["ok"]
+
+
+def test_every_recognised_command_is_logged_with_what_was_heard():
+    s = Session().say("Kolam, list the parts please")
+    assert s.logs("command")[0]["name"] == "list_parts" and s.logs("command")[0]["text"] == "Kolam, list the parts please"

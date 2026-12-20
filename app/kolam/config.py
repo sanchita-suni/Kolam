@@ -47,3 +47,14 @@ ANSWER_END_SILENCE_S = 3.0              # an answer ends after this much silence
 ANSWER_NO_SPEECH_S = 12.0               # give up if nothing is said at all
 ANSWER_MAX_S = 120.0
 PARTIAL_EVERY_S = 2.5                   # live transcript refresh while recording
+
+# ---- push to talk, commands, exam ---------------------------------------
+COMMAND_FUZZY_RATIO = 85                # rapidfuzz ratio a near-miss command must reach
+TALK_SKIP_S = 0.20                      # ignore the mic this long after the key goes down (the open tone)
+TALK_MIN_S = 0.25                       # shorter than this is an accidental tap, not speech
+TALK_MAX_S = 120.0                      # a stuck key cannot record for ever
+TIME_LIMIT_S = None                     # exam time limit in seconds, or None (see --time-limit)
+VOLUME_STEP = 1.3                       # "louder" / "softer" multiply or divide by this
+VOLUME_MIN, VOLUME_MAX = 0.3, 2.5
+RATE_STEP = 0.15                        # "slower" / "faster" change the speech length by this
+RATE_MIN, RATE_MAX = 0.7, 1.75          # length scale: above 1 is slower

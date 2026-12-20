@@ -4,6 +4,8 @@
     python app/run.py --source serial       pads from the board (port found automatically)
     python app/run.py --source serial --port COM5
 
+The student uses the pads and one talk key: hold Space to talk, release to stop.
+
 Author: Sanchita Sunil
 """
 from __future__ import annotations
@@ -29,6 +31,10 @@ def main() -> int:
     parser.add_argument("--speaker", type=int, default=config.SPEAKER_DEVICE, help="output device number")
     parser.add_argument("--list-devices", action="store_true", help="list sound devices and serial ports")
     parser.add_argument("--fullscreen", action="store_true")
+    parser.add_argument("--keys", action="store_true",
+                        help="accessibility fallback: single keys stand in for the spoken commands")
+    parser.add_argument("--time-limit", type=float, metavar="MINUTES",
+                        help="exam time limit; the student hears the time left when they say 'time'")
     args = parser.parse_args()
 
     if args.list_devices:
@@ -57,6 +63,7 @@ def main() -> int:
             plate, LiveMic(args.mic),
             lambda rate: SoundDeviceSink(rate, args.speaker),
             source_name=args.source, stt_model=args.stt_model, voice=args.voice,
+            time_limit_s=args.time_limit * 60 if args.time_limit else config.TIME_LIMIT_S,
         )
     except FileNotFoundError as exc:
         print(f"Cannot start: {exc}")
@@ -68,7 +75,7 @@ def main() -> int:
         serial_source = SerialSource(controller, args.port)
 
     window = Window(controller, simulate_keys=(args.source == "sim"),
-                    serial_source=serial_source, fullscreen=args.fullscreen)
+                    serial_source=serial_source, fullscreen=args.fullscreen, command_keys=args.keys)
     controller.start()
     if serial_source is not None:
         serial_source.start()

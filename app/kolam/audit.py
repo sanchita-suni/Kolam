@@ -12,6 +12,7 @@ from pathlib import Path
 RESULT_FIELDS = (
     "session_id", "submitted_at_utc", "plate", "time_to_submit_s",
     "labels_heard", "edits", "answer_sha256",
+    "formatter_version", "answer_formatted", "answer_transcript",
 )
 
 
@@ -64,6 +65,14 @@ class AuditLog:
 def append_result(csv_path, row: dict) -> None:
     csv_path = Path(csv_path)
     is_new = not csv_path.exists() or csv_path.stat().st_size == 0
+    if not is_new:
+        with open(csv_path, encoding="utf-8", newline="") as handle:
+            header = next(csv.reader(handle), [])
+        if tuple(header) != RESULT_FIELDS:
+            # Written by an earlier version with other columns: keep it, untouched, under another name.
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            csv_path.rename(csv_path.with_name(f"{csv_path.stem}-before-{stamp}{csv_path.suffix}"))
+            is_new = True
     with open(csv_path, "a", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=RESULT_FIELDS)
         if is_new:

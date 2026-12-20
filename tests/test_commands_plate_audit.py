@@ -5,37 +5,8 @@ import json
 import pytest
 
 from conftest import SAMPLE_PLATE
-from kolam import machine as m
 from kolam.audit import RESULT_FIELDS, AuditLog, append_result
-from kolam.commands import parse_command
 from kolam.plate import PlateError, load_plate
-
-
-@pytest.mark.parametrize("said,expected", [
-    ("Answer.", m.CMD_ANSWER),
-    (" answer ", m.CMD_ANSWER),
-    ("Submit.", m.CMD_SUBMIT),
-    ("Summit", m.CMD_SUBMIT),
-    ("Start again.", m.CMD_START_AGAIN),
-    ("start over", m.CMD_START_AGAIN),
-    ("Change the last sentence.", m.CMD_CHANGE_LAST),
-    ("change last sentence", m.CMD_CHANGE_LAST),
-    ("Change the last sentance", m.CMD_CHANGE_LAST),
-    ("Repeat the question.", m.CMD_REPEAT),
-    ("repeat question", m.CMD_REPEAT),
-    ("Repeat the question, please.", m.CMD_REPEAT),
-])
-def test_commands_are_recognised(said, expected):
-    assert parse_command(said) == expected
-
-
-@pytest.mark.parametrize("said", [
-    "", "...", "Thank you.", "banana", "start", "the last sentence", "question",
-    "I think the answer is that the lamps are in parallel",
-    "so I will submit this once I have checked the second lamp again",
-])
-def test_non_commands_are_rejected(said):
-    assert parse_command(said) is None
 
 
 def test_sample_plate_loads():
@@ -99,3 +70,14 @@ def test_results_csv_gets_one_header_and_appends(tmp_path):
     rows = list(csv.DictReader(open(path, encoding="utf-8")))
     assert [r["session_id"] for r in rows] == ["s1", "s2"]
     assert tuple(rows[0].keys()) == RESULT_FIELDS and rows[1]["edits"] == "2"
+
+
+def test_results_csv_with_old_columns_is_set_aside_not_rewritten(tmp_path):
+    path = tmp_path / "results.csv"
+    old = "session_id,submitted_at_utc,plate,time_to_submit_s,labels_heard,edits,answer_sha256\ns0,,,1,2,3,abc\n"
+    path.write_text(old, encoding="utf-8")
+    append_result(path, {"session_id": "s1", "answer_formatted": "R₁ = 4 Ω.", "answer_transcript": "R one equals four ohms"})
+    rows = list(csv.DictReader(open(path, encoding="utf-8")))
+    assert [r["session_id"] for r in rows] == ["s1"] and rows[0]["answer_formatted"] == "R₁ = 4 Ω."
+    kept = [f for f in tmp_path.iterdir() if f.name.startswith("results-before-")]
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == old

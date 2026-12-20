@@ -1,21 +1,23 @@
-"""Scripted dry run of the whole exam, with no hardware and no human.
+"""Scripted dry run of a whole voice-controlled exam, with no hardware and no human.
 
-A scripted simulator presses and releases pads through the same calls the
-keyboard simulator uses. A scripted microphone plays synthetic speech (the
-"student") into the same listener the real microphone feeds. Everything in
-between is the real thing: gesture detector, state machine, Piper speech,
-Whisper on the GPU, audit log and results.csv. It runs in real time
-(about two and a half minutes) and plays no sound.
+A scripted simulator presses and releases pads and the talk key through the
+same calls the keyboard uses. What the "student" says while the talk key is
+held is injected as text, as if the speech recogniser had heard exactly
+that. Everything after that is the real thing: gesture detector, command
+grammar, state machine, formatter and its safety check, Piper speech (played
+to nowhere), audit log and results.csv.
 
-    python app/dryrun.py            exits 0 only if every check passes
+    python app/dryrun.py            text injected in place of the microphone (about 20 seconds)
+    python app/dryrun.py --audio    synthetic speech through the real push-to-talk
+                                    listener and Whisper (needs the GPU models)
 
-Output goes to ./dryrun_output so real sessions and results.csv stay clean.
+Exits 0 only if every check passes. Output goes to ./dryrun_output so real
+sessions and results.csv stay clean.
 """
 from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import sys
 import time
@@ -24,19 +26,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from kolam import config, machine as m  # noqa: E402
-from kolam.audio_util import resample  # noqa: E402
-from kolam.listener import ScriptedMic  # noqa: E402
+from kolam.formatter import FORMATTER_VERSION, check_no_additions  # noqa: E402
 from kolam.plate import load_plate  # noqa: E402
-from kolam.station import build  # noqa: E402
-from kolam.tts import NullSink, PiperSynth  # noqa: E402
 
 SAMPLE_PLATE = config.ROOT / "tests" / "fixtures" / "sample_plate.json"
 OUT = config.ROOT / "dryrun_output"
 
-ANSWER_1 = "The lamps are connected in series."
-ANSWER_2 = "The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out."
-NEW_LAST = "If lamp one is removed, lamp two stays lit."
-EXPECTED_FINAL = "The two lamps are connected in parallel. If lamp one is removed, lamp two stays lit."
+LINE_1 = "R two and R three are in parallel so R two into R three divided by R two plus R three is three ohms"
+LINE_2 = "so I submit that the total is four ohms plus two ohms equals six ohms"
+LINE_1_NEW = "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms"
+FORMATTED_1 = "R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 3 Ω."
+FORMATTED_2 = "So I submit that the total is 4 Ω + 2 Ω = 6 Ω."
+FORMATTED_1_NEW = "R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 2 Ω."
 
 
 def words(text: str) -> list[str]:
@@ -45,19 +46,76 @@ def words(text: str) -> list[str]:
     return re.sub(r"[^a-z0-9' ]+", " ", text.lower()).split()
 
 
+class TextListener:
+    """Stands in for the microphone and the recogniser: when the talk key is
+    released it reports the text the script queued, as one utterance."""
+
+    def __init__(self, post):
+        self.post = post
+        self.next_text = ""
+        self.level = 0.0
+        self.in_speech = False
+        self._started = None
+
+    def start(self):
+        pass
+
+    def start_talk(self):
+        self._started = time.monotonic()
+        self.in_speech = True
+
+    def stop_talk(self):
+        if self._started is None:
+            return
+        seconds = round(time.monotonic() - self._started, 2)
+        self._started, self.in_speech = None, False
+        text, self.next_text = self.next_text, ""
+        self.post("utterance", text=text, audio=None, seconds=seconds, latency=0.0, reason="released", skipped="")
+
+    def shutdown(self):
+        pass
+
+
 class DryRun:
-    def __init__(self, plate, student_voice: str | None, stt_model: str | None = None):
+    def __init__(self, plate, audio: bool = False, student_voice: str | None = None, stt_model: str | None = None):
+        from kolam.tts import NullSink, PiperSynth, Speaker
+
         self.plate = plate
-        self.mic = ScriptedMic()
+        self.audio = audio
         self.checks: list[tuple[bool, str]] = []
         self.presses = 0
         self.releases = 0
+        self.talks = 0
         self.t0 = time.monotonic()
-        self.controller, self.speaker, self.stt = build(
-            plate, self.mic, lambda rate: NullSink(rate, realtime=True), source_name="scripted-simulator",
-            sessions_dir=OUT / "sessions", results_csv=OUT / "results.csv", log=self.say, stt_model=stt_model,
-        )
-        self.student = PiperSynth(student_voice) if student_voice else self.speaker.synth
+        self.stt = None
+        self.mic = None
+        self.text_listener = None
+        if audio:
+            from kolam.listener import ScriptedMic
+            from kolam.station import build
+            self.mic = ScriptedMic()
+            self.controller, self.speaker, self.stt = build(
+                plate, self.mic, lambda rate: NullSink(rate, realtime=True), source_name="scripted-simulator",
+                sessions_dir=OUT / "sessions", results_csv=OUT / "results.csv", log=self.say, stt_model=stt_model,
+                time_limit_s=600,
+            )
+            self.student = PiperSynth(student_voice) if student_voice else self.speaker.synth
+        else:
+            from kolam.controller import Controller
+            self.say("Loading the voice...")
+            synth = PiperSynth()
+            self.speaker = Speaker(synth, NullSink(synth.rate, realtime=True))
+            self.speaker.start()
+
+            def factory(post, is_speaking):
+                self.text_listener = TextListener(post)
+                return self.text_listener
+
+            self.controller = Controller(
+                plate, self.speaker, factory, "scripted-simulator",
+                sessions_dir=OUT / "sessions", results_csv=OUT / "results.csv",
+                info={"stt_model": "none (text injected)", "tts_voice": synth.name}, time_limit_s=600,
+            )
         self._speech: dict[str, object] = {}
 
     # ------------------------------------------------------------- helpers
@@ -81,14 +139,8 @@ class DryRun:
         self.say(f"  (timed out after {timeout:.0f} s waiting for {what})")
         return False
 
-    def wait_state(self, state: str, phase: str | None = None, timeout: float = 30.0) -> bool:
-        return self.wait(lambda s: s["state"] == state and (phase is None or s["phase"] == phase),
-                         timeout, f"{state} {phase or ''}")
-
-    def wait_quiet(self, timeout: float = 40.0) -> None:
-        """Until the station has stopped talking and is listening again."""
-        self.wait(lambda s: not s["speaking"], timeout, "speech to end")
-        time.sleep(config.MUTE_TAIL_S + 0.3)
+    def wait_state(self, state: str, timeout: float = 30.0) -> bool:
+        return self.wait(lambda s: s["state"] == state, timeout, state)
 
     def press(self, pad: int) -> None:
         self.presses += 1
@@ -113,13 +165,28 @@ class DryRun:
         time.sleep(seconds)
         self.release(pad)
 
-    def student_says(self, text: str, wait: bool = True) -> None:
-        if text not in self._speech:
-            self._speech[text] = resample(self.student(text), self.student.rate, config.MIC_RATE) * 0.5
-        self.say(f'student says: "{text}"')
-        seconds = self.mic.say(self._speech[text])
-        if wait:
-            time.sleep(seconds)
+    def talk(self, text: str, during=None) -> None:
+        """Hold the talk key, say the text, release, wait for the station to take it in."""
+        self.talks += 1
+        self.say(f'student holds the talk key and says: "{text}"')
+        self.controller.key("talk_down")
+        self.wait(lambda s: s["listening"], 3, "the microphone to open")
+        if during:
+            during()
+        if self.audio:
+            from kolam.audio_util import resample
+            if text and text not in self._speech:
+                self._speech[text] = resample(self.student(text), self.student.rate, config.MIC_RATE) * 0.5
+            time.sleep(config.TALK_SKIP_S + 0.15)
+            if text:
+                time.sleep(self.mic.say(self._speech[text]) + 0.25)
+            else:
+                time.sleep(0.6)
+        else:
+            self.text_listener.next_text = text
+            time.sleep(0.3)
+        self.controller.key("talk_up")
+        self.wait(lambda s: not s["listening"] and not s["transcribing"], 20, "the utterance to be handled")
 
     def labels_heard(self) -> int:
         return self.snap()["labels_heard"]
@@ -128,198 +195,197 @@ class DryRun:
         spoken = self.snap()["spoken"]
         return spoken[0] if spoken else None
 
+    def formatted(self) -> list[str]:
+        return [line["formatted"] for line in self.snap()["lines"]]
+
     # -------------------------------------------------------------- script
     def run(self) -> None:
         self.t0 = time.monotonic()
         self.controller.start()
+        same = (lambda a, b: words(a) == words(b)) if self.audio else (lambda a, b: a == b)
 
-        self.say("STEP 1  the question is spoken")
+        self.say("STEP 1  the question is read; the student asks for it again and for the parts")
         self.check(self.wait_state(m.QUESTION, timeout=5), "state is Question while the question is read")
-        time.sleep(2.0)
-        self.check(self.snap()["speaking"], "the station is speaking the question")
+        self.check(self.wait(lambda s: s["speaking"], 5, "speech"), "the station is speaking the question")
+        self.talk("read the question")
+        self.check(self.snap()["state"] == m.EXPLORING and self.wait(lambda s: s["speaking"], 5, "speech"),
+                   "'read the question' is a command: the question is read again")
+        self.talk("list the parts")
+        self.check(self.wait(lambda s: s["speaking"], 5, "speech"), "'list the parts' is answered")
 
-        self.say("STEP 2  double tap pad 5 while the question is still playing")
+        self.say("STEP 2  pads: double tap 5, hold 9")
         self.double_tap(5)
-        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 5, 2, "label 5"),
-                   "double tap spoke the label of pad 5")
-        self.check(self.snap()["state"] == m.EXPLORING, "state moved to Exploring")
+        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 5, 2, "label 5"), "double tap spoke pad 5")
         self.check(self.snap()["spoken"][1] == self.plate.labels[5], "the words spoken are the plate's label for pad 5")
-        self.wait_quiet()
-
-        self.say("STEP 3  hold pad 9 for one second")
-        before = self.labels_heard()
-        self.press(9)
-        time.sleep(0.5)
-        self.check(self.labels_heard() == before, "nothing is spoken after only 0.5 s")
-        time.sleep(0.5)
-        self.release(9)
-        self.check(self.spoken_pad() == 9 and self.labels_heard() == before + 1, "hold spoke the label of pad 9, once")
-
-        self.say("STEP 4  a new gesture interrupts speech: double tap pad 6 while label 9 is playing")
-        self.check(self.snap()["speaking"], "label 9 is still being spoken")
-        self.double_tap(6)
-        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 6, 2, "label 6"), "label 6 took over")
-        self.wait_quiet()
-
-        self.say("STEP 5  resting hand on pads 7 and 8 for more than 3 s, then hold pad 2")
-        before = self.labels_heard()
-        self.press(7)
-        time.sleep(0.03)
-        self.press(8)
-        time.sleep(3.3)
-        self.check(self.labels_heard() == before, "the resting hand itself spoke nothing")
-        self.check(self.snap()["resting"] == [7, 8], "pads 7 and 8 are marked as resting")
-        self.hold(2, 1.0)
-        self.check(self.spoken_pad() == 2 and self.labels_heard() == before + 1,
-                   "hold on pad 2 spoke its label although the hand is resting")
-        self.release(7)
-        self.release(8)
-        self.wait_quiet()
-
-        self.say("STEP 6  noise: sliding over pads, two-finger taps, a single tap, a short press")
-        before = self.labels_heard()
-        for pad in (1, 2, 3, 6, 5, 4, 7, 8, 9):         # slide, fingers overlapping
-            self.press(pad)
-            time.sleep(0.12)
-            self.release(pad)
-        time.sleep(0.5)
-        for _ in range(2):                              # two fingers tapping together, twice
-            self.press(4)
-            self.press(5)
-            time.sleep(0.08)
-            self.release(4)
-            self.release(5)
-            time.sleep(0.1)
-        time.sleep(0.5)
-        self.tap(1)                                     # one tap
-        time.sleep(0.6)
-        self.hold(3, 0.45)                              # too short for a hold, too long for a tap
         time.sleep(1.0)
-        self.check(self.labels_heard() == before, "none of that spoke anything")
+        self.hold(9, 1.0)
+        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 9, 2, "label 9"), "hold spoke pad 9")
+        time.sleep(0.6)
 
-        self.say('STEP 7  voice command "answer", then a first answer ended by silence')
-        self.student_says("Answer.")
-        self.check(self.wait_state(m.ANSWERING, "recording", 15), "saying answer started the recording")
-        time.sleep(0.4)
-        self.hold(1, 1.0)                               # touching while recording must stay silent
-        self.student_says(ANSWER_1)
-        self.check(self.wait_state(m.REVIEW, timeout=20), "silence ended the recording and the state is Review")
-        first = self.snap()["transcript"]
-        self.say(f'  transcript v1: "{first}"')
-        self.check(words(first) == words(ANSWER_1), "transcript v1 matches what was said, word for word")
-        self.check(self.snap()["speaking"], "the answer is being read back")
-        self.wait_quiet()
-
-        self.say('STEP 8  voice command "start again", second answer ended with Space')
-        self.student_says("Start again.")
-        self.check(self.wait_state(m.ANSWERING, "recording", 15), "start again opened a new recording")
-        time.sleep(0.4)
-        self.student_says(ANSWER_2)
-        time.sleep(0.5)
-        self.controller.key("space")
-        self.check(self.wait_state(m.REVIEW, timeout=20), "Space ended the recording")
-        second = self.snap()["transcript"]
-        self.say(f'  transcript v2: "{second}"')
-        self.check(words(second) == words(ANSWER_2), "transcript v2 matches what was said, word for word")
-        self.wait_quiet()
-
-        self.say('STEP 9  voice command "change the last sentence"')
-        self.student_says("Change the last sentence.")
-        self.check(self.wait_state(m.ANSWERING, "recording", 15), "change the last sentence opened a recording")
-        time.sleep(0.4)
-        self.student_says(NEW_LAST)
-        self.check(self.wait_state(m.REVIEW, timeout=20), "back in Review")
-        third = self.snap()["transcript"]
-        self.say(f'  transcript v3: "{third}"')
-        self.check(words(third) == words(EXPECTED_FINAL), "only the last sentence was replaced")
-        self.wait_quiet()
-
-        self.say('STEP 10  voice command "repeat the question", interrupted by a label')
-        self.student_says("Repeat the question.")
-        self.check(self.wait(lambda s: s["speaking"], 10, "question"), "the question is spoken again")
-        self.check(self.snap()["state"] == m.REVIEW and self.snap()["transcript"] == third,
-                   "still in Review with the answer unchanged")
-        time.sleep(1.5)
+        self.say("STEP 3  'start answer', with a pad double tapped while the talk key is held")
         before = self.labels_heard()
-        self.hold(4, 1.0)
-        self.check(self.spoken_pad() == 4 and self.labels_heard() == before + 1, "labels still work during Review")
-        self.wait_quiet()
 
-        self.say("STEP 11  something that is not a command")
-        self.student_says("Banana milkshake.")
-        self.check(self.wait(lambda s: s["speaking"], 10, "reprompt"), "the station asks again instead of guessing")
-        self.check(self.snap()["state"] == m.REVIEW, "still in Review")
-        self.wait_quiet()
+        def tap_while_talking():
+            self.double_tap(6)
+            time.sleep(0.6)
+            self.check(self.spoken_pad() == 9, "a pad touched while the microphone is open is not spoken yet")
 
-        self.say('STEP 12  voice command "submit"')
-        self.student_says("Submit.")
-        self.check(self.controller.finished.wait(15), "submit finished the session")
+        self.talk("start answer", during=tap_while_talking)
+        self.check(self.snap()["state"] == m.ANSWERING, "'start answer' moved the state to Answering")
+        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 6, 3, "label 6")
+                   and self.labels_heard() == before + 1, "the queued pad 6 was spoken after the talk key was released")
+
+        self.say("STEP 4  line 1 (grouping is ambiguous, so the station asks), then yes")
+        self.talk(LINE_1)
+        snap = self.snap()
+        self.check(len(snap["lines"]) == 1 and same(snap["lines"][0]["transcript"], LINE_1),
+                   "line 1: the transcript is what was said, word for word")
+        self.check(same(snap["lines"][0]["formatted"], FORMATTED_1), f"line 1 formatted: {snap['lines'][0]['formatted']}")
+        self.check(snap["lines"][0]["ambiguous"] and "yes" in snap["waiting_for"],
+                   "line 1 is marked ambiguous and the station is waiting for yes or the line again")
+        self.talk("yes")
+        self.check(self.snap()["lines"][0]["confirmed"] is True and len(self.snap()["lines"]) == 1,
+                   "'yes' confirmed the grouping and was not added to the answer")
+
+        self.say("STEP 5  'new line', then line 2, which contains the word 'submit' and is still dictation")
+        self.talk("new line")
+        self.talk(LINE_2)
+        snap = self.snap()
+        self.check(snap["state"] == m.ANSWERING and len(snap["lines"]) == 2,
+                   "a long utterance containing 'submit' is dictation: still Answering, two lines")
+        self.check(same(snap["lines"][1]["formatted"], FORMATTED_2), f"line 2 formatted: {snap['lines'][1]['formatted']}")
+
+        self.say("STEP 6  a pad while answering, an empty talk, then 'change line one'")
+        before = self.labels_heard()
+        self.double_tap(2)
+        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 2, 2, "label 2")
+                   and self.labels_heard() == before + 1, "pads still speak while Answering")
+        time.sleep(0.8)
+        self.talk("")
+        self.check(len(self.snap()["lines"]) == 2, "an empty talk changes nothing")
+        self.talk("change line one")
+        self.check(self.snap()["waiting_for"] == "new line 1", "the station is waiting for the new line 1")
+        self.talk(LINE_1_NEW)
+        snap = self.snap()
+        self.check(len(snap["lines"]) == 2 and same(snap["lines"][0]["formatted"], FORMATTED_1_NEW)
+                   and same(snap["lines"][1]["formatted"], FORMATTED_2), "line 1 was replaced, line 2 untouched")
+        self.check(not snap["lines"][0]["ambiguous"] and snap["edits"] == 1,
+                   "'all over' made the grouping explicit: not ambiguous; one edit counted")
+
+        self.say("STEP 7  'done', 'submit' then 'no' (cancel), an unknown phrase, 'submit' then 'yes'")
+        self.talk("done")
+        self.check(self.snap()["state"] == m.REVIEW and self.wait(lambda s: s["speaking"], 5, "read-back"),
+                   "'done' moved to Review and the answer is read back")
+        self.talk("submit")
+        self.check(self.snap()["state"] == m.REVIEW and self.snap()["waiting_for"] == "yes or no",
+                   "'submit' asks for yes or no first")
+        self.talk("no")
+        self.check(self.snap()["state"] == m.REVIEW and not self.controller.finished.is_set()
+                   and self.snap()["waiting_for"] == "", "'no' cancelled the submit")
+        self.talk("what do I do now")
+        self.check(self.snap()["state"] == m.REVIEW and len(self.snap()["lines"]) == 2,
+                   "an unknown phrase in Review changes nothing")
+        self.talk("submit")
+        self.talk("yes")
+        self.check(self.controller.finished.wait(10), "'submit' then 'yes' finished the session")
         self.check(self.wait_state(m.SUBMITTED, timeout=2), "state is Submitted")
-        self.wait_quiet()
-        self.hold(5, 1.0)
-        self.check(self.spoken_pad() == 4, "pads do nothing after submission")
         result = self.controller.result or {}
+        before = self.labels_heard()
+        time.sleep(0.5)
+        self.double_tap(4)
+        self.check(self.wait(lambda s: s["spoken"] and s["spoken"][0] == 4, 2, "label 4")
+                   and self.labels_heard() == before + 1, "pads still speak after submission")
+        time.sleep(1.0)
+
         audit_path = Path(result.get("audit_log", ""))
         self.controller.shutdown()
         self.controller.join(timeout=5)
-        self.mic.stop()
+        if self.mic is not None:
+            self.mic.stop()
         self.verify(result, audit_path)
 
     # --------------------------------------------------------------- verify
     def verify(self, result: dict, audit_path: Path) -> None:
         self.say("VERIFY  audit log and results.csv")
+        same = (lambda a, b: words(a) == words(b)) if self.audio else (lambda a, b: a == b)
         records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
         events = [r["event"] for r in records]
-        final = [r for r in records if r["event"] == "final_answer"]
-        versions = [r for r in records if r["event"] == "transcript_version"]
-        labels = [r for r in records if r["event"] == "speak" and r["speech"] == "label"]
-        gestures = [r for r in records if r["event"] == "gesture"]
-        states = [r["to"] for r in records if r["event"] == "state"]
-        path = [s for n, s in enumerate(states) if n == 0 or states[n - 1] != s]
 
+        def of(event):
+            return [r for r in records if r["event"] == event]
+
+        final = of("final_answer")
         self.check(len(final) == 1, "exactly one final_answer line in the audit log")
-        if final:
-            digest = hashlib.sha256(final[0]["text"].encode("utf-8")).hexdigest()
-            self.check(final[0]["sha256"] == digest, "the logged SHA-256 is the SHA-256 of the final answer text")
-            self.check(words(final[0]["text"]) == words(EXPECTED_FINAL), "the final answer is the edited answer")
-        self.check([v["version"] for v in versions] == [1, 2, 3], "three transcript versions were logged")
-        self.check([v["cause"] for v in versions] == ["answer", "start_again", "change_last_sentence"],
-                   "each version records why it was made")
-        self.check([g["pad"] for g in gestures] == [5, 9, 6, 2, 1, 4, 5],
-                   "gestures logged: 5, 9, 6, 2, then 1 (ignored while recording), 4, then 5 (ignored after submit)")
-        self.check([r["pad"] for r in labels] == [5, 9, 6, 2, 4], "labels spoken: pads 5, 9, 6, 2, 4")
-        self.check(path == [m.QUESTION, m.EXPLORING, m.ANSWERING, m.REVIEW, m.ANSWERING, m.REVIEW,
-                            m.ANSWERING, m.REVIEW, m.SUBMITTED], "states visited in the expected order")
-        interrupted = [r for r in records if r["event"] == "speech_end" and not r["completed"]]
-        self.check(len(interrupted) >= 3, "speech was interrupted by gestures (question, label 9, repeated question)")
+        lines = final[0]["lines"] if final else []
+        self.check(len(lines) == 2 and all(set(line) == {"transcript", "formatted"} for line in lines),
+                   "final_answer has two lines, each with a transcript field and a formatted field")
+        if len(lines) == 2:
+            self.check(same(lines[0]["transcript"], LINE_1_NEW) and same(lines[1]["transcript"], LINE_2),
+                       "the final transcripts are the words that were said")
+            self.check(same(lines[0]["formatted"], FORMATTED_1_NEW) and same(lines[1]["formatted"], FORMATTED_2),
+                       "the final formatted lines are the exam-format lines")
+            self.check(all(check_no_additions(line["transcript"], line["formatted"]) for line in lines),
+                       "re-running the no-additions check on the logged lines passes")
+            self.check(final[0]["sha256"] == m.answer_sha256(lines),
+                       "the logged SHA-256 is the SHA-256 over both transcripts and both formatted lines")
+        self.check(bool(final) and final[0]["formatter_version"] == FORMATTER_VERSION
+                   and of("session_start")[0]["formatter_version"] == FORMATTER_VERSION,
+                   f"FORMATTER_VERSION {FORMATTER_VERSION} is logged at session start and with the final answer")
+        answer_lines = of("answer_line")
+        self.check(len(answer_lines) == 3 and all("transcript" in r and "formatted" in r for r in answer_lines),
+                   "every answer line written (3: two dictated, one changed) logs transcript and formatted")
+        self.check([r["cause"] for r in answer_lines] == ["dictation", "dictation", "change"],
+                   "each line records why it was written")
+        self.check(not of("formatter_fallback"), "no line needed the transcript fallback")
+        ambiguity = of("ambiguity_answer")
+        self.check(len(ambiguity) == 1 and ambiguity[0]["confirmed"] is True, "the answer to 'is that right?' is logged")
+        confirms = [(r["command"], r["confirmed"]) for r in of("confirm")]
+        self.check(confirms == [("submit", False), ("submit", True)], "both submit confirmations are logged: no, then yes")
+        commands = [r["name"] for r in of("command")]
+        self.check(commands == ["read_question", "list_parts", "start_answer", "new_line", "change_line",
+                                "done", "submit", "submit"], f"commands logged in order: {commands}")
+        self.check(len(of("utterance")) == self.talks and len(of("talk_start")) == self.talks,
+                   f"every hold of the talk key is logged ({self.talks})")
+        self.check(len(of("nothing_heard")) == 1 and len(of("not_understood")) == 1,
+                   "the empty talk and the unknown phrase are logged as such")
+        self.check([r["pad"] for r in of("label_queued")] == [6], "the pad touched during a talk is logged as queued")
+        labels = [r["pad"] for r in of("speak") if r["speech"] == "label"]
+        self.check(labels == [5, 9, 6, 2, 4], f"labels spoken: {labels}")
+        states = [r["to"] for r in of("state")]
+        self.check(states == [m.QUESTION, m.EXPLORING, m.ANSWERING, m.REVIEW, m.SUBMITTED],
+                   "states visited in the expected order")
         self.check(events.count("touch") == self.presses and events.count("release") == self.releases,
-                   f"every touch and release the simulator made is in the log ({self.presses} touches, {self.releases} releases)")
+                   f"every touch and release is in the log ({self.presses} touches, {self.releases} releases)")
         self.check([r["seq"] for r in records] == list(range(1, len(records) + 1)), "audit sequence numbers have no gaps")
-        wavs = sorted(p.name for p in audit_path.parent.glob("recording_*.wav"))
-        self.check(len(wavs) == 3, "the three recordings were saved next to the log")
+        if self.audio:
+            wavs = sorted(p.name for p in audit_path.parent.glob("talk_*.wav"))
+            self.check(len(wavs) == self.talks, f"every talk was saved as a wav next to the log ({len(wavs)})")
+            latencies = [r["stt_latency_s"] for r in of("utterance")]
+            self.say(f"  speech-to-text latency per talk: {latencies} s  (model {self.stt.name}, {self.stt.device})")
 
         with open(OUT / "results.csv", encoding="utf-8", newline="") as handle:
             row = list(csv.DictReader(handle))[-1]
         self.check(row["session_id"] == result.get("session_id"), "results.csv has a row for this session")
-        self.check(row["labels_heard"] == "5" and row["edits"] == "2", "results.csv: 5 labels heard, 2 edits")
-        self.check(final and row["answer_sha256"] == final[0]["sha256"], "results.csv carries the same SHA-256")
-        elapsed = float(row["time_to_submit_s"])
-        self.check(60 < elapsed < 400, f"results.csv: time from question start to submit = {elapsed:.1f} s")
-        latencies = [r["stt_latency_s"] for r in records if r["event"] == "recording_transcribed"]
-        self.say(f"  speech-to-text latency for the three recordings: {latencies} s  (model {self.stt.name}, {self.stt.device})")
+        self.check(row["labels_heard"] == "4" and row["edits"] == "1", "results.csv: 4 labels heard before submit, 1 edit")
+        self.check(bool(final) and row["answer_sha256"] == final[0]["sha256"], "results.csv carries the same SHA-256")
+        self.check(len(lines) == 2 and row["answer_formatted"] == "\n".join(line["formatted"] for line in lines)
+                   and row["answer_transcript"] == "\n".join(line["transcript"] for line in lines)
+                   and row["formatter_version"] == FORMATTER_VERSION,
+                   "results.csv carries the formatted answer, the transcript and the formatter version")
 
         print("\n----- results.csv (last row) -----")
-        print(",".join(row.keys()))
-        print(",".join(row.values()))
+        for key, value in row.items():
+            print(f"{key:<20} {value!r}")
         print(f"\n----- audit log: {audit_path} ({len(records)} lines), touch/release lines left out below -----")
         for r in records:
             if r["event"] in ("touch", "release"):
                 continue
             extra = {k: v for k, v in r.items() if k not in ("seq", "ts", "t", "session", "event")}
             if r["event"] == "session_start":
-                extra = {k: extra[k] for k in ("plate_title", "input_source", "stt_model", "stt_device", "tts_voice")}
+                extra = {k: extra.get(k) for k in ("plate_title", "input_source", "stt_model", "tts_voice",
+                                                   "formatter_version", "time_limit_s")}
             text = json.dumps(extra, ensure_ascii=False)
-            print(f"{r['seq']:>4} {r['t']:>8.3f}  {r['event']:<22} {text if len(text) < 230 else text[:227] + '...'}")
+            print(f"{r['seq']:>4} {r['t']:>8.3f}  {r['event']:<20} {text if len(text) < 260 else text[:257] + '...'}")
 
         failed = [what for ok, what in self.checks if not ok]
         print(f"\n{len(self.checks) - len(failed)} of {len(self.checks)} checks passed.")
@@ -330,11 +396,15 @@ class DryRun:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--plate", default=str(SAMPLE_PLATE), help="plate JSON (default: the sample plate)")
+    parser.add_argument("--audio", action="store_true",
+                        help="play synthetic speech through the real listener and Whisper instead of injecting text")
     parser.add_argument("--student-voice", default=None,
-                        help="Piper voice for the scripted student (default: the station's own voice)")
-    parser.add_argument("--stt-model", default=None, help=f"Whisper model (default {config.STT_MODEL})")
+                        help="with --audio: Piper voice for the scripted student (default: the station's own voice)")
+    parser.add_argument("--stt-model", default=None, help=f"with --audio: Whisper model (default {config.STT_MODEL})")
     args = parser.parse_args()
-    run = DryRun(load_plate(args.plate), args.student_voice, args.stt_model)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    run = DryRun(load_plate(args.plate), args.audio, args.student_voice, args.stt_model)
     run.run()
     return 0 if all(ok for ok, _ in run.checks) else 1
 

@@ -8,20 +8,13 @@ from .stt import Transcriber
 from .tts import PiperSynth, Speaker
 
 FIXED_PROMPTS = (
-    m.EXPLORE_HINT,
-    m.REVIEW_OPTIONS,
-    "Question.",
-    "When you are ready, say answer.",
-    "Speak your answer after the beep.",
-    "Say the new last sentence after the beep.",
-    "Your answer has been submitted. Thank you.",
-    f"Sorry, I did not catch that. {m.REVIEW_OPTIONS}",
-    "I did not hear an answer. When you are ready, say answer.",
+    m.EXPLORE_HINT, m.ANSWER_HINT, m.REVIEW_OPTIONS, m.UNKNOWN, m.CONFIRM_SUBMIT, m.CONFIRM_START_AGAIN,
+    m.CANCELLED, m.SUBMITTED_TEXT, "Question.", "New line.",
 )
 
 
 def build(plate, mic, make_sink, source_name: str, stt_model=None, voice=None,
-          sessions_dir=None, results_csv=None, log=print):
+          sessions_dir=None, results_csv=None, log=print, time_limit_s=config.TIME_LIMIT_S):
     """make_sink(rate) -> sink. Returns (controller, speaker, transcriber).
     The controller thread is not started yet."""
     log("Loading the voice...")
@@ -39,7 +32,7 @@ def build(plate, mic, make_sink, source_name: str, stt_model=None, voice=None,
 
     controller = Controller(
         plate, speaker, listener_factory, source_name,
-        sessions_dir=sessions_dir, results_csv=results_csv,
+        sessions_dir=sessions_dir, results_csv=results_csv, time_limit_s=time_limit_s,
         info={
             "stt_model": transcriber.name, "stt_device": transcriber.device,
             "stt_compute_type": transcriber.compute_type, "tts_voice": synth.name,

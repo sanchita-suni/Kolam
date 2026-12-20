@@ -2,7 +2,7 @@
 
 An exam station for reading a tactile circuit diagram by touch and answering by voice.
 
-A student who cannot see the page puts their hands on a 3D-printed plate. Nine capacitive pads sit under the plate in a 3x3 grid. A deliberate gesture on a part of the diagram speaks its name. When ready, the student says "answer", speaks, hears the transcript read back word for word, and submits by voice. Everything is logged.
+A student who cannot see the page puts their hands on a 3D-printed plate. Nine capacitive pads sit under the plate in a 3x3 grid. A deliberate gesture on a part of the diagram speaks its name. The student has exactly two inputs: the pads, and one talk key (hold Space to talk, release to stop). Everything else is done by voice: hearing the question, dictating the answer line by line, changing a line, and submitting. Each answer line is kept twice: the transcript word for word, and an exam-format version (R₂, ×, Ω, brackets) made from it by fixed rules that change notation and layout only. Everything is logged.
 
 Author: Sanchita Sunil
 
@@ -12,16 +12,17 @@ Read this before relying on anything.
 
 | Part | Status |
 |---|---|
-| Gesture detector, state machine, command matching, plate loading, audit log | Unit tested, 115 tests pass |
-| Whole exam flow with the simulator | Scripted dry run passes (output below), real speech models, no human |
-| Camera window | Run through a whole session with simulated key presses. Layout seen in screenshots for the Question and Exploring screens only; screenshots of the later screens came out black after the final font change, so their layout was not looked at |
+| Gesture detector, state machine, command grammar, answer formatter and its safety check, plate loading, audit log | Unit tested, 238 tests pass |
+| Whole voice-controlled flow with the simulator | Scripted dry run passes, 52 of 52 (output below), with the spoken text injected in place of the microphone. The same script with synthetic speech played through the real push-to-talk listener and Whisper (`dryrun.py --audio`) passed 53 of 53; in one of two runs Whisper heard "Start answer" as "Tartanser" and the fuzzy match still took it as the command. No human |
+| Camera window | Run through a whole session with simulated key presses (talk key, pads, F2 and Esc confirms, `--keys`) with no errors, and the text of the LISTENING banner and the ANSWER and TRANSCRIPT panels was read back from the widgets. **Nobody has looked at the new layout on a screen** |
 | Microphone and speaker | Opened on this laptop; `check_audio.py` spoke through the default output and recorded 4 s from the default microphone without errors. Nobody was speaking, so nothing was transcribed. Nobody listened to confirm the sound was audible |
-| Speech to text | Measured on the GPU with synthetic speech. **Not tested with a human voice** |
+| Speech to text | Measured on the GPU with synthetic speech. **Not tested with a human voice**, so neither are the commands or the formatter on real speech |
+| Earcons, louder / softer, faster / slower | Code paths run in the dry run with sound going nowhere. **Nobody has heard them** |
 | Firmware | Compiles for Uno + MPR121, ESP32 + MPR121 and ESP32 touch pins. Its logic passes 33 checks on a PC against a simulated MPR121. **Never run on a real board** |
 | Serial path in the app | Tested against a fake board over a local socket (events, CAL, unplug, reconnect). **Never run against real hardware** |
 | Thresholds through 3 mm PLA | **Starting guesses.** They must be tuned on the real plate (see Tuning) |
 | `app/tune.py` | Parsing and threshold suggestion unit tested. **Never run against a board** |
-| The real plate file | `plates/kolam_plate1_circuit.json` **was not in the folder** when this was built. Everything was run with `tests/fixtures/sample_plate.json`, which is a made-up stand-in |
+| The real plate file | `plates/kolam_plate1_circuit.json` loads and was used for the window run. The dry run and the tests use `tests/fixtures/sample_plate.json`, a made-up stand-in |
 
 ## Setup (once)
 
@@ -56,7 +57,7 @@ run.bat --source serial --port COM5
 run.bat --plate tests\fixtures\sample_plate.json     try it before the real plate file exists
 ```
 
-Other options: `--fullscreen`, `--mic N`, `--speaker N`, `--list-devices`.
+Other options: `--time-limit MINUTES` (the student hears the time left when they say "time"), `--keys` (single keys stand in for the spoken commands; accessibility fallback, off by default), `--fullscreen`, `--mic N`, `--speaker N`, `--list-devices`.
 
 Before filming, run the sound check. It speaks one sentence, listens for four seconds and prints what it heard:
 
@@ -66,42 +67,98 @@ Before filming, run the sound check. It speaks one sentence, listens for four se
 
 ### How a session goes
 
-1. **Question.** The station reads the question, then a one-sentence reminder of the gestures.
+The student uses the pads and **one key: hold Space to talk, release to stop.** A rising tone means the microphone is open, a falling tone that it has closed. A short high tone means a command was recognised; a low tone means nothing was understood.
+
+1. **Question.** The station reads the question, then a short reminder of the gestures and the talk key.
 2. **Exploring.** A label is spoken only on a deliberate gesture:
    - **double tap** a pad, or
    - **hold** one pad for 0.7 s while no other pad changes.
 
-   A pad held longer than 3 s is treated as a resting hand and ignored. Fingers that land together (within 0.3 s) are a hand arriving, not a gesture. A hand held still on other pads does not block a gesture; a pad that changes during a hold restarts its 0.7 s. A new gesture cuts off whatever is being spoken.
-3. **Answering.** Say **"answer"** (or press Space). After the beep, speak. The recording ends after 3 s of silence, or when Space is pressed.
-4. **Review.** The transcript is read back. Then say one of:
-   - **"submit"**
-   - **"start again"** (discard and record a new answer)
-   - **"change the last sentence"** (record a replacement for the last sentence only)
-   - **"repeat the question"**
+   A pad held longer than 3 s is treated as a resting hand and ignored. Fingers that land together (within 0.3 s) are a hand arriving, not a gesture. A new gesture cuts off whatever is being spoken. Pads work in every state. A pad touched while the talk key is held is spoken after the key is released.
+3. **Answering.** Say **"start answer"**. From then on, whatever is said during a talk is dictation, unless the whole of it is a command. Each talk is read back in maths speech ("Line 1: V equals I times R"). Talks continue the same line until **"new line"** (or "next step").
+4. **Review.** Say **"done"**. The whole answer is read back, then: "Say submit, or say change line and its number."
+5. **Submitted.** Say **"submit"**, then **"yes"**. The answer, its SHA-256 and the timings are written.
 
-   Labels can still be heard during review.
-5. **Submitted.** The answer, its SHA-256 and the timings are written.
+### What the student can say
+
+An utterance is a command only if **all** of it is the command: lower-cased, punctuation stripped, "please" and "kolam" dropped, six words or fewer, matching exactly or closely (rapidfuzz ratio 85 or more; phrases under six letters such as "done" and "stop" must match exactly). "Submit" is a command. "So I submit that R is six ohms" is dictation.
+
+| Say | What happens |
+|---|---|
+| read the question / repeat question | The question is read again |
+| list the parts | Every part with its position: "Top left: ... Top middle: ..." |
+| start answer / answer | Go to Answering |
+| new line / next step | Start a new answer line (also works as a cue inside dictation) |
+| read back / read my answer | The answer, line by line, in maths speech |
+| change line N / change the last line | The next talk replaces that line, and the new line is read back |
+| delete line N / delete the last line | Asks yes or no, then deletes |
+| start again | Asks yes or no, then clears the answer |
+| done / finish answer | Go to Review; everything is read back |
+| submit | Asks "Submit your answer? Say yes to submit, or no to keep working." |
+| time | Time used, and time left if a limit is set |
+| help / what can I say | The commands valid right now |
+| louder / softer / slower / faster | Speech volume and rate |
+| stop | Stops speech at once (so does pressing the talk key) |
+
+Submit, start again and delete need a spoken **yes**. Anything other than yes cancels. Outside Answering, an utterance that is not a command gets: "Sorry, I didn't catch that. Say help to hear what you can say."
+
+### The answer: transcript and exam format
+
+Every answer line is stored twice:
+
+- **transcript**: the exact text from the speech recogniser, untouched.
+- **formatted**: derived from the transcript by `app\kolam\formatter.py`.
+
+The formatter follows the rule a human scribe follows: it changes **notation and layout only**. It never adds, removes, corrects, completes, computes, reorders or hints. It is rule-based, deterministic and offline; there is no language model in it. `FORMATTER_VERSION` is logged with every session and every line.
+
+| Said | Written |
+|---|---|
+| twelve, two point five | 12, 2.5 |
+| R one, R1, r 1 | R₁ (any capital letter followed by a number) |
+| plus, minus, times / into / multiplied by | +, −, × |
+| divided by / over, equals / is equal to | /, = |
+| squared, cubed, square root of | ², ³, √( ) |
+| one by R | 1/R |
+| open bracket, close bracket | ( ) |
+| ... the whole squared; ... all over ... | ( ... )², ( ... ) / ( ... ) |
+| six ohms, twelve volts, two amps / amperes, three watts | 6 Ω, 12 V, 2 A, 3 W (only after a number or symbol) |
+| therefore (first word of the line) | ∴ |
+
+Only "um", "uh", "er" and an immediately repeated word ("the the") are removed. Every other word stays, including "so" and "then". Operator words are only turned into signs between things that are numbers or symbols, so "the current splits into two branches" stays a sentence. Plain sentences are kept as said, with a capital letter and a full stop.
+
+**Safety net.** After formatting, both the transcript and the formatted line are reduced to their content tokens (notation differences removed) and the two sequences must be identical, in order. If they are not, or the formatter fails, the transcript itself is used for that line and a `formatter_fallback` event is logged. This runs on every line at run time and in the tests.
+
+**Ambiguity.** If "divided by" has a plus or minus on either side and no grouping words were said, the formatter does not guess silently. It writes the most common reading (everything before, over everything after, within the run of maths, which ends at words such as "and", "then", "we do"), marks the line ambiguous, and the read-back asks: "I wrote: R 2 times R 3, all over, R 2 plus R 3. Is that right? Say yes, or say the line again." The reply is logged.
+
+Example:
+
+```
+transcript  So to find the total resistance of R two and R three we do R two into R three divided by R two
+            plus R three and then add it with R one to get the total resistance of the circuit.
+formatted   So to find the total resistance of R₂ and R₃ we do (R₂ × R₃) / (R₂ + R₃) and then add it with R₁
+            to get the total resistance of the circuit.        [ambiguous grouping, asked in read-back]
+```
 
 ### Keys
 
-| Key | Does |
-|---|---|
-| 1 to 9 | Pads, simulator only. Hold the key to hold the pad. The number pad has the same layout as the plate |
-| Space | Start answering; finish the recording |
-| S, A, C, Q | Submit, start again, change the last sentence, repeat the question (stand-ins for the voice commands) |
-| F2 | New session |
-| F5 | Recalibrate the board (serial only; hands off the plate) |
-| F11, Esc | Full screen, quit |
+| Key | Who | Does |
+|---|---|---|
+| 1 to 9 | student | Pads, simulator only. Hold the key to hold the pad. The number pad has the same layout as the plate |
+| Space | student | The talk key: hold to talk, release to stop |
+| F2 | invigilator | New session. Press twice within 3 seconds |
+| F5 | invigilator | Recalibrate the board (serial only; hands off the plate). Press twice |
+| Esc | invigilator | Quit. Press twice |
+| F11 | invigilator | Full screen |
+
+With `--keys` only: Q read the question, L list the parts, Enter start answer, W new line, B read back, C change the last line, X delete the last line, A start again, D done, S submit, T time, H help, Y yes, N no, + louder, − softer, ] faster, [ slower, . stop. Each key is handled exactly as if its phrase had been spoken.
 
 ### The window
 
-For the camera: the five states with the current one lit (red while recording), the 3x3 grid, the transcript in large text, and a footer with the timer, labels heard and edits.
+For the camera: the five states with the current one lit, a banner that turns red and says **LISTENING** while Space is held (otherwise it shows the last text heard), the 3x3 grid, **ANSWER** (the formatted lines, large) with **TRANSCRIPT (word for word)** below it (smaller), and a footer with the timer, labels heard and edits.
 
 - blue pad: being touched
 - grey pad: resting hand
 - yellow pad: its label is being spoken (the label text is shown under the grid)
-
-The transcript updates live while the student speaks (a preview about every 2.5 s). The final text comes from one pass over the whole recording when it ends.
 
 ## What gets written
 
@@ -111,24 +168,28 @@ The transcript updates live while the student speaks (a preview about every 2.5 
 |---|---|
 | `session_start` | Plate file and its SHA-256, question, labels, gesture settings, speech models |
 | `touch`, `release` | Every pad change |
-| `gesture`, `gesture_ignored` | Double tap or hold detected; ignored when gestures do not apply (while recording, after submit) |
+| `gesture`, `label_queued` | Double tap or hold detected; a label held back because the talk key was down |
 | `speak`, `speech_end` | Everything the station said (labels carry the pad number), and whether it finished or was interrupted |
-| `utterance`, `command`, `key` | Everything heard outside a recording, the command it matched, key presses |
-| `recording_started`, `recording_ended`, `recording_transcribed` | Each recording: why it ended, length, text, speech-to-text latency, WAV file name |
-| `transcript_version` | Each version of the answer, why it was made, and the sentence replaced if any |
-| `final_answer` | Final text, its SHA-256, time, labels heard, edits |
+| `talk_start`, `talk_end`, `utterance` | Each hold of the talk key, and what was heard: text, length, speech-to-text latency, WAV file name |
+| `command`, `command_ignored`, `not_understood`, `nothing_heard` | What the utterance was taken as |
+| `confirm` | The reply to a yes / no question, and whether it confirmed |
+| `answer_line` | Each line written: line number, why (dictation, continued, change), `transcript`, `formatted`, ambiguous, fallback, formatter version |
+| `formatter_fallback` | The safety check failed for a line, so the transcript was used |
+| `ambiguity_answer` | The reply to "Is that right?" |
+| `line_replaced`, `line_deleted`, `answer_cleared` | Edits, with the text that was removed |
+| `final_answer` | Every line with `transcript` and `formatted`, the SHA-256, formatter version, ambiguous lines and whether each was confirmed, time, labels heard, edits |
+| `tts_adjust`, `key` | Volume or rate changes; `--keys` key presses |
 | `state`, `source_status`, `error`, `session_end` | State changes, board connection, problems |
 
-The recordings themselves are saved next to the log as `recording_NN.wav`.
+Each talk is saved next to the log as `talk_NNN.wav`.
 
-To check a hash by hand (PowerShell):
+The SHA-256 covers both versions of every line. It is the hash of the UTF-8 JSON of the `lines` list, keys sorted, no spaces:
 
 ```
-$t = (Get-Content sessions\<id>\audit.jsonl | ConvertFrom-Json | ? event -eq final_answer).text
-[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($t))).Replace('-','').ToLower()
+.venv\Scripts\python -c "import json,sys,hashlib; r=[json.loads(l) for l in open(sys.argv[1],encoding='utf-8')]; f=[x for x in r if x['event']=='final_answer'][0]; print(hashlib.sha256(json.dumps(f['lines'],ensure_ascii=False,separators=(',',':'),sort_keys=True).encode()).hexdigest()==f['sha256'])" sessions\<id>\audit.jsonl
 ```
 
-**`results.csv`**: one row per submitted session: `session_id, submitted_at_utc, plate, time_to_submit_s, labels_heard, edits, answer_sha256`. Time runs from the moment the question starts to the moment of submit. Edits counts "start again" and "change the last sentence".
+**`results.csv`**: one row per submitted session: `session_id, submitted_at_utc, plate, time_to_submit_s, labels_heard, edits, answer_sha256, formatter_version, answer_formatted, answer_transcript` (lines separated by a line break inside the cell). Time runs from the moment the question starts to the moment of submit. Edits counts lines changed, lines deleted and "start again". A results.csv written by the earlier version has other columns; it is renamed to `results-before-<time>.csv`, untouched, and a new file is started.
 
 ## Hardware
 
@@ -264,204 +325,254 @@ Use the laptop microphone or a wired/USB microphone. A Bluetooth headset's own m
 ## Tests
 
 ```
-.venv\Scripts\python -m pytest tests            115 tests, about 3 seconds
-.venv\Scripts\python app\dryrun.py              scripted run of the whole flow, about 2 minutes
+.venv\Scripts\python -m pytest tests            238 tests, about 3 seconds
+.venv\Scripts\python app\dryrun.py              scripted voice-controlled session, text injected, about 20 seconds
+.venv\Scripts\python app\dryrun.py --audio      the same through the real listener and Whisper (GPU)
 wsl sh firmware/host_test/run_host_test.sh      firmware logic on a PC (needs g++)
 ```
 
 What the unit tests cover:
 
-- **Gesture detector**: double tap (once, on the second touch; not for slow, far-apart or different-pad taps; a held second tap does not also count as a hold), hold (exact time, independent of polling rate, once only, restarts when a neighbour blips), resting hand (does not block other pads, its release is ignored, a palm landing on several pads says nothing, a steadying hand does not block the other hand), multi-pad noise (sliding, back-and-forth, two-finger taps, constant chatter, duplicate and orphan events, 5000 random events).
-- **State machine**: every transition, commands accepted only in the right state, gestures ignored while recording and after submit, "change the last sentence" replaces only the last sentence, empty recordings keep the previous answer, counters, timing and SHA-256 at submit.
-- Command matching, plate validation, audit log and results.csv, serial parsing, the fake-board socket test, the voice-activity gate, the tuning helper.
+- **Gesture detector**: double tap, hold, resting hand, multi-pad noise (unchanged).
+- **Formatter**: the worked example above; number words, subscripts, operators, units, brackets, "the whole" and "all over"; the ambiguity flag; plain sentences left alone; nothing corrected or computed; read-back speech contains no raw symbols; the no-additions check rejects added, removed, reordered, corrected and "fixed" content; a deliberately broken formatter falls back to the transcript.
+- **Commands**: every command exact and fuzzy, "please" and "kolam" dropped, line numbers as words, digits, ordinals and mishearings; long utterances and near-misses such as "one" and "top" are not commands.
+- **State machine**: the whole flow; pads in every state; long utterances with a command word are dictation in Answering; yes / no confirms for submit, start again and delete, and that anything but yes cancels; change and delete line; ambiguity question and its three replies; fallback logging; hash, time, help, volume and rate.
+- Plate validation, audit log and results.csv, serial parsing, the fake-board socket test, the voice-activity gate, the tuning helper.
 
 ### Dry run output
 
-`app\dryrun.py` drives the station with a scripted pad simulator and a scripted microphone that plays synthetic speech as the student. The gesture detector, state machine, Piper voice, Whisper on the GPU, audit log and results.csv are the real ones. Sound output goes nowhere. It runs in real time.
+`app\dryrun.py` drives the station with a scripted pad simulator and a scripted talk key. What the student "says" is injected as text, as if the recogniser had heard exactly that; the gesture detector, command grammar, state machine, formatter, Piper voice, audit log and results.csv are the real ones. Sound output goes nowhere. With `--audio` the text is spoken by a synthetic voice into the real push-to-talk listener and transcribed by Whisper.
 
-Output of the last run, unedited (audit lines are cut at 230 characters by the script):
+Output of the last run without `--audio`, unedited (audit lines are cut at 260 characters by the script):
 
 ```
-[   0.00] Loading the voice...
-[   0.80] Loading speech recognition (first start takes a few seconds)...
-[   6.11] Speech recognition: large-v3-turbo on cuda (float16)
-[   6.11] Preparing pad labels...
-[   0.00] STEP 1  the question is spoken
-[   0.05]   PASS  state is Question while the question is read
-[   2.05]   PASS  the station is speaking the question
-[   2.05] STEP 2  double tap pad 5 while the question is still playing
-[   2.34]   PASS  double tap spoke the label of pad 5
-[   2.34]   PASS  state moved to Exploring
-[   2.34]   PASS  the words spoken are the plate's label for pad 5
-[   5.19] STEP 3  hold pad 9 for one second
-[   5.69]   PASS  nothing is spoken after only 0.5 s
-[   6.19]   PASS  hold spoke the label of pad 9, once
-[   6.19] STEP 4  a new gesture interrupts speech: double tap pad 6 while label 9 is playing
-[   6.19]   PASS  label 9 is still being spoken
-[   6.48]   PASS  label 6 took over
-[   9.33] STEP 5  resting hand on pads 7 and 8 for more than 3 s, then hold pad 2
-[  12.67]   PASS  the resting hand itself spoke nothing
-[  12.67]   PASS  pads 7 and 8 are marked as resting
-[  13.67]   PASS  hold on pad 2 spoke its label although the hand is resting
-[  16.64] STEP 6  noise: sliding over pads, two-finger taps, a single tap, a short press
-[  21.23]   PASS  none of that spoke anything
-[  21.23] STEP 7  voice command "answer", then a first answer ended by silence
-[  21.30] student says: "Answer."
-[  24.80]   PASS  saying answer started the recording
-[  26.31] student says: "The lamps are connected in series."
-[  31.77]   PASS  silence ended the recording and the state is Review
-[  31.77]   transcript v1: "The lamps are connected in series."
-[  31.77]   PASS  transcript v1 matches what was said, word for word
-[  31.77]   PASS  the answer is being read back
-[  40.53] STEP 8  voice command "start again", second answer ended with Space
-[  40.61] student says: "Start again."
-[  44.19]   PASS  start again opened a new recording
-[  44.81] student says: "The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out."
-[  51.41]   PASS  Space ended the recording
-[  51.41]   transcript v2: "The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out."
-[  51.41]   PASS  transcript v2 matches what was said, word for word
-[  63.58] STEP 9  voice command "change the last sentence"
-[  63.67] student says: "Change the last sentence."
-[  68.66]   PASS  change the last sentence opened a recording
-[  69.20] student says: "If lamp one is removed, lamp two stays lit."
-[  75.52]   PASS  back in Review
-[  75.52]   transcript v3: "The two lamps are connected in parallel. If lamp one is removed, lamp two stays lit."
-[  75.52]   PASS  only the last sentence was replaced
-[  87.42] STEP 10  voice command "repeat the question", interrupted by a label
-[  87.52] student says: "Repeat the question."
-[  89.80]   PASS  the question is spoken again
-[  89.80]   PASS  still in Review with the answer unchanged
-[  92.30]   PASS  labels still work during Review
-[  94.55] STEP 11  something that is not a command
-[  94.64] student says: "Banana milkshake."
-[  96.81]   PASS  the station asks again instead of guessing
-[  96.81]   PASS  still in Review
-[ 104.47] STEP 12  voice command "submit"
-[ 104.55] student says: "Submit."
-[ 106.17]   PASS  submit finished the session
-[ 106.20]   PASS  state is Submitted
-[ 110.45]   PASS  pads do nothing after submission
-[ 110.45] VERIFY  audit log and results.csv
-[ 110.48]   PASS  exactly one final_answer line in the audit log
-[ 110.48]   PASS  the logged SHA-256 is the SHA-256 of the final answer text
-[ 110.48]   PASS  the final answer is the edited answer
-[ 110.48]   PASS  three transcript versions were logged
-[ 110.48]   PASS  each version records why it was made
-[ 110.48]   PASS  gestures logged: 5, 9, 6, 2, then 1 (ignored while recording), 4, then 5 (ignored after submit)
-[ 110.48]   PASS  labels spoken: pads 5, 9, 6, 2, 4
-[ 110.48]   PASS  states visited in the expected order
-[ 110.48]   PASS  speech was interrupted by gestures (question, label 9, repeated question)
-[ 110.48]   PASS  every touch and release the simulator made is in the log (26 touches, 26 releases)
-[ 110.48]   PASS  audit sequence numbers have no gaps
-[ 110.48]   PASS  the three recordings were saved next to the log
-[ 110.50]   PASS  results.csv has a row for this session
-[ 110.50]   PASS  results.csv: 5 labels heard, 2 edits
-[ 110.50]   PASS  results.csv carries the same SHA-256
-[ 110.50]   PASS  results.csv: time from question start to submit = 106.2 s
-[ 110.50]   speech-to-text latency for the three recordings: [0.518, 0.57, 0.512] s  (model large-v3-turbo, cuda)
+[   0.02] Loading the voice...
+[   0.00] STEP 1  the question is read; the student asks for it again and for the parts
+[   0.06]   PASS  state is Question while the question is read
+[   0.06]   PASS  the station is speaking the question
+[   0.06] student holds the talk key and says: "read the question"
+[   0.41]   PASS  'read the question' is a command: the question is read again
+[   0.41] student holds the talk key and says: "list the parts"
+[   0.75]   PASS  'list the parts' is answered
+[   0.75] STEP 2  pads: double tap 5, hold 9
+[   1.06]   PASS  double tap spoke pad 5
+[   1.06]   PASS  the words spoken are the plate's label for pad 5
+[   3.06]   PASS  hold spoke pad 9
+[   3.67] STEP 3  'start answer', with a pad double tapped while the talk key is held
+[   3.67] student holds the talk key and says: "start answer"
+[   4.62]   PASS  a pad touched while the microphone is open is not spoken yet
+[   4.95]   PASS  'start answer' moved the state to Answering
+[   4.95]   PASS  the queued pad 6 was spoken after the talk key was released
+[   4.95] STEP 4  line 1 (grouping is ambiguous, so the station asks), then yes
+[   4.95] student holds the talk key and says: "R two and R three are in parallel so R two into R three divided by R two plus R three is three ohms"
+[   5.31]   PASS  line 1: the transcript is what was said, word for word
+[   5.31]   PASS  line 1 formatted: R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 3 Ω.
+[   5.31]   PASS  line 1 is marked ambiguous and the station is waiting for yes or the line again
+[   5.31] student holds the talk key and says: "yes"
+[   5.67]   PASS  'yes' confirmed the grouping and was not added to the answer
+[   5.67] STEP 5  'new line', then line 2, which contains the word 'submit' and is still dictation
+[   5.67] student holds the talk key and says: "new line"
+[   6.00] student holds the talk key and says: "so I submit that the total is four ohms plus two ohms equals six ohms"
+[   6.34]   PASS  a long utterance containing 'submit' is dictation: still Answering, two lines
+[   6.34]   PASS  line 2 formatted: So I submit that the total is 4 Ω + 2 Ω = 6 Ω.
+[   6.34] STEP 6  a pad while answering, an empty talk, then 'change line one'
+[   6.67]   PASS  pads still speak while Answering
+[   7.47] student holds the talk key and says: ""
+[   7.83]   PASS  an empty talk changes nothing
+[   7.83] student holds the talk key and says: "change line one"
+[   8.19]   PASS  the station is waiting for the new line 1
+[   8.19] student holds the talk key and says: "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms"
+[   8.55]   PASS  line 1 was replaced, line 2 untouched
+[   8.56]   PASS  'all over' made the grouping explicit: not ambiguous; one edit counted
+[   8.56] STEP 7  'done', 'submit' then 'no' (cancel), an unknown phrase, 'submit' then 'yes'
+[   8.56] student holds the talk key and says: "done"
+[   8.91]   PASS  'done' moved to Review and the answer is read back
+[   8.91] student holds the talk key and says: "submit"
+[   9.26]   PASS  'submit' asks for yes or no first
+[   9.26] student holds the talk key and says: "no"
+[   9.61]   PASS  'no' cancelled the submit
+[   9.61] student holds the talk key and says: "what do I do now"
+[   9.95]   PASS  an unknown phrase in Review changes nothing
+[   9.95] student holds the talk key and says: "submit"
+[  10.30] student holds the talk key and says: "yes"
+[  10.64]   PASS  'submit' then 'yes' finished the session
+[  10.64]   PASS  state is Submitted
+[  11.47]   PASS  pads still speak after submission
+[  12.48] VERIFY  audit log and results.csv
+[  12.50]   PASS  exactly one final_answer line in the audit log
+[  12.50]   PASS  final_answer has two lines, each with a transcript field and a formatted field
+[  12.50]   PASS  the final transcripts are the words that were said
+[  12.50]   PASS  the final formatted lines are the exam-format lines
+[  12.50]   PASS  re-running the no-additions check on the logged lines passes
+[  12.50]   PASS  the logged SHA-256 is the SHA-256 over both transcripts and both formatted lines
+[  12.50]   PASS  FORMATTER_VERSION 1.0.0 is logged at session start and with the final answer
+[  12.50]   PASS  every answer line written (3: two dictated, one changed) logs transcript and formatted
+[  12.50]   PASS  each line records why it was written
+[  12.50]   PASS  no line needed the transcript fallback
+[  12.50]   PASS  the answer to 'is that right?' is logged
+[  12.50]   PASS  both submit confirmations are logged: no, then yes
+[  12.50]   PASS  commands logged in order: ['read_question', 'list_parts', 'start_answer', 'new_line', 'change_line', 'done', 'submit', 'submit']
+[  12.50]   PASS  every hold of the talk key is logged (16)
+[  12.50]   PASS  the empty talk and the unknown phrase are logged as such
+[  12.50]   PASS  the pad touched during a talk is logged as queued
+[  12.50]   PASS  labels spoken: [5, 9, 6, 2, 4]
+[  12.50]   PASS  states visited in the expected order
+[  12.50]   PASS  every touch and release is in the log (9 touches, 9 releases)
+[  12.50]   PASS  audit sequence numbers have no gaps
+[  12.50]   PASS  results.csv has a row for this session
+[  12.50]   PASS  results.csv: 4 labels heard before submit, 1 edit
+[  12.50]   PASS  results.csv carries the same SHA-256
+[  12.50]   PASS  results.csv carries the formatted answer, the transcript and the formatter version
 
 ----- results.csv (last row) -----
-session_id,submitted_at_utc,plate,time_to_submit_s,labels_heard,edits,answer_sha256
-20261219-184941-d364,2026-12-19T13:21:27.410+00:00,sample_plate.json,106.172,5,2,6712cf1cf356fe8e6a94bf5ebe44287cdb6b2b5e0803ce292eca952c471c99ab
+session_id           '20261220-204242-ac0e'
+submitted_at_utc     '2026-12-20T15:12:53.571+00:00'
+plate                'sample_plate.json'
+time_to_submit_s     '10.625'
+labels_heard         '4'
+edits                '1'
+answer_sha256        '9b9172c64e65a6efe923dcce2634d19302eb29e6b7ddd0de97191fc5f3a42f07'
+formatter_version    '1.0.0'
+answer_formatted     'R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 2 Ω.\nSo I submit that the total is 4 Ω + 2 Ω = 6 Ω.'
+answer_transcript    'R two and R three are in parallel so R two times R three all over R two plus R three is two ohms\nso I submit that the total is four ohms plus two ohms equals six ohms'
 
------ audit log: C:\dev\Kolam\dryrun_output\sessions\20261219-184941-d364\audit.jsonl (135 lines), touch/release lines left out below -----
-   1    0.000  session_start          {"plate_title": "SAMPLE plate for tests and dry runs (not a real exam plate)", "input_source": "scripted-simulator", "stt_model": "large-v3-turbo", "stt_device": "cuda", "tts_voice": "en_US-lessac-medium"}
-   2    0.000  state                  {"from": null, "to": "Question", "phase": ""}
-   3    0.000  speak                  {"speech": "question", "text": "Question. This is a sample circuit. A battery, a switch and two lamps are connected. Are the two lamps connected in series or in parallel, and what happens to lamp two if lamp one is removed? Exp...
-   7    2.266  gesture                {"gesture": "double_tap", "pad": 5}
-   8    2.266  state                  {"from": "Question", "to": "Exploring", "phase": ""}
-   9    2.266  speak                  {"speech": "label", "text": "Lamp one, on the first branch", "tag": "label#2", "pad": 5}
-  10    2.281  speech_end             {"tag": "question#1", "completed": false}
-  12    4.422  speech_end             {"tag": "label#2", "completed": true}
-  14    5.891  gesture                {"gesture": "hold", "pad": 9}
-  15    5.891  speak                  {"speech": "label", "text": "Junction A, where the wire splits into two branches", "tag": "label#3", "pad": 9}
-  20    6.406  gesture                {"gesture": "double_tap", "pad": 6}
-  21    6.406  speak                  {"speech": "label", "text": "Lamp two, on the second branch", "tag": "label#4", "pad": 6}
-  22    6.422  speech_end             {"tag": "label#3", "completed": false}
-  24    8.578  speech_end             {"tag": "label#4", "completed": true}
-  28   13.391  gesture                {"gesture": "hold", "pad": 2}
-  29   13.391  speak                  {"speech": "label", "text": "Wire along the bottom, returning to the battery", "tag": "label#5", "pad": 2}
-  33   15.891  speech_end             {"tag": "label#5", "completed": true}
-  64   23.000  utterance              {"text": "Answer.", "seconds": 1.32, "command": "answer", "state": "Exploring"}
-  65   23.016  command                {"name": "answer", "source": "voice", "state": "Exploring"}
-  66   23.016  state                  {"from": "Exploring", "to": "Answering", "phase": "prompt"}
-  67   23.016  speak                  {"speech": "prompt", "text": "Speak your answer after the beep.", "tag": "rec_prompt#6"}
-  68   24.594  speech_end             {"tag": "rec_prompt#6", "completed": true}
-  69   24.594  state                  {"from": "Answering", "to": "Answering", "phase": "recording"}
-  70   24.781  recording_started      {"mode": "full"}
-  72   25.906  gesture                {"gesture": "hold", "pad": 1}
-  73   25.906  gesture_ignored        {"pad": 1, "kind": "hold", "state": "Answering"}
-  75   31.234  recording_ended        {"reason": "silence", "seconds": 6.36}
-  76   31.234  state                  {"from": "Answering", "to": "Answering", "phase": "transcribing"}
-  77   31.750  recording_transcribed  {"text": "The lamps are connected in series.", "seconds": 6.36, "stt_latency_s": 0.518, "mode": "full", "wav": "recording_01.wav"}
-  78   31.750  transcript_version     {"version": 1, "cause": "answer", "text": "The lamps are connected in series.", "heard": "The lamps are connected in series."}
-  79   31.750  state                  {"from": "Answering", "to": "Review", "phase": ""}
-  80   31.750  speak                  {"speech": "readback", "text": "You said: The lamps are connected in series. Say submit, start again, change the last sentence, or repeat the question.", "tag": "readback#7"}
-  81   39.766  speech_end             {"tag": "readback#7", "completed": true}
-  82   42.406  utterance              {"text": "Start again.", "seconds": 1.44, "command": "start_again", "state": "Review"}
-  83   42.406  command                {"name": "start_again", "source": "voice", "state": "Review"}
-  84   42.406  transcript_discarded   {"version": 1, "edits": 1}
-  85   42.406  state                  {"from": "Review", "to": "Answering", "phase": "prompt"}
-  86   42.406  speak                  {"speech": "prompt", "text": "Speak your answer after the beep.", "tag": "rec_prompt#8"}
-  87   43.984  speech_end             {"tag": "rec_prompt#8", "completed": true}
-  88   43.984  state                  {"from": "Answering", "to": "Answering", "phase": "recording"}
-  89   44.187  recording_started      {"mode": "full"}
-  90   50.781  key                    {"name": "space", "state": "Answering"}
-  91   50.797  state                  {"from": "Answering", "to": "Answering", "phase": "transcribing"}
-  92   50.828  recording_ended        {"reason": "space", "seconds": 6.54}
-  93   51.391  recording_transcribed  {"text": "The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out.", "seconds": 6.54, "stt_latency_s": 0.57, "mode": "full", "wav": "recording_02.wav"}
-  94   51.391  transcript_version     {"version": 2, "cause": "start_again", "text": "The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out.", "heard": "The two lamps are connected in parallel. If lamp one is removed, lamp two also...
-  95   51.391  state                  {"from": "Answering", "to": "Review", "phase": ""}
-  96   51.391  speak                  {"speech": "readback", "text": "You said: The two lamps are connected in parallel. If lamp one is removed, lamp two also goes out. Say submit, start again, change the last sentence, or repeat the question.", "tag": "readback#9"}
-  97   62.828  speech_end             {"tag": "readback#9", "completed": true}
-  98   66.187  utterance              {"text": "Change the last sentence", "seconds": 2.19, "command": "change_last_sentence", "state": "Review"}
-  99   66.187  command                {"name": "change_last_sentence", "source": "voice", "state": "Review"}
- 100   66.187  state                  {"from": "Review", "to": "Answering", "phase": "prompt"}
- 101   66.187  speak                  {"speech": "prompt", "text": "Say the new last sentence after the beep.", "tag": "rec_prompt#10"}
- 102   68.469  speech_end             {"tag": "rec_prompt#10", "completed": true}
- 103   68.469  state                  {"from": "Answering", "to": "Answering", "phase": "recording"}
- 104   68.672  recording_started      {"mode": "last_sentence"}
- 105   74.984  recording_ended        {"reason": "silence", "seconds": 6.09}
- 106   74.984  state                  {"from": "Answering", "to": "Answering", "phase": "transcribing"}
- 107   75.484  recording_transcribed  {"text": "If lamp one is removed, lamp two stays lit.", "seconds": 6.09, "stt_latency_s": 0.512, "mode": "last_sentence", "wav": "recording_03.wav"}
- 108   75.500  transcript_version     {"version": 3, "cause": "change_last_sentence", "text": "The two lamps are connected in parallel. If lamp one is removed, lamp two stays lit.", "heard": "If lamp one is removed, lamp two stays lit.", "replaced_sentence": "If la...
- 109   75.500  state                  {"from": "Answering", "to": "Review", "phase": ""}
- 110   75.500  speak                  {"speech": "readback", "text": "You said: The two lamps are connected in parallel. If lamp one is removed, lamp two stays lit. Say submit, start again, change the last sentence, or repeat the question.", "tag": "readback#11"}
- 111   86.656  speech_end             {"tag": "readback#11", "completed": true}
- 112   89.797  utterance              {"text": "Repeat the question", "seconds": 1.83, "command": "repeat_question", "state": "Review"}
- 113   89.797  command                {"name": "repeat_question", "source": "voice", "state": "Review"}
- 114   89.797  speak                  {"speech": "question", "text": "Question. This is a sample circuit. A battery, a switch and two lamps are connected. Are the two lamps connected in series or in parallel, and what happens to lamp two if lamp one is removed? Say...
- 116   92.000  gesture                {"gesture": "hold", "pad": 4}
- 117   92.000  speak                  {"speech": "label", "text": "Battery, positive terminal", "tag": "label#13", "pad": 4}
- 118   92.031  speech_end             {"tag": "repeat#12", "completed": false}
- 120   93.797  speech_end             {"tag": "label#13", "completed": true}
- 121   96.797  utterance              {"text": "Banana milkshake.", "seconds": 1.62, "command": null, "state": "Review"}
- 122   96.797  speak                  {"speech": "prompt", "text": "Sorry, I did not catch that. Say submit, start again, change the last sentence, or repeat the question.", "tag": "unknown#14"}
- 123  103.719  speech_end             {"tag": "unknown#14", "completed": true}
- 124  106.172  utterance              {"text": "Submit", "seconds": 1.32, "command": "submit", "state": "Review"}
- 125  106.172  command                {"name": "submit", "source": "voice", "state": "Review"}
- 126  106.172  state                  {"from": "Review", "to": "Submitted", "phase": ""}
- 127  106.172  final_answer           {"text": "The two lamps are connected in parallel. If lamp one is removed, lamp two stays lit.", "sha256": "6712cf1cf356fe8e6a94bf5ebe44287cdb6b2b5e0803ce292eca952c471c99ab", "version": 3, "elapsed_s": 106.172, "labels_heard": ...
- 128  106.172  result_written         {"file": "C:\\dev\\Kolam\\dryrun_output\\results.csv", "session_id": "20261219-184941-d364", "submitted_at_utc": "2026-12-19T13:21:27.410+00:00", "plate": "sample_plate.json", "time_to_submit_s": 106.172, "labels_heard": 5, "ed...
- 129  106.172  speak                  {"speech": "prompt", "text": "Your answer has been submitted. Thank you.", "tag": "submitted#15"}
- 130  108.687  speech_end             {"tag": "submitted#15", "completed": true}
- 132  110.156  gesture                {"gesture": "hold", "pad": 5}
- 133  110.172  gesture_ignored        {"pad": 5, "kind": "hold", "state": "Submitted"}
- 135  110.453  session_end            {"reason": "app closed", "state": "Submitted"}
+----- audit log: C:\dev\Kolam\dryrun_output\sessions\20261220-204242-ac0e\audit.jsonl (138 lines), touch/release lines left out below -----
+   1    0.000  session_start        {"plate_title": "SAMPLE plate for tests and dry runs (not a real exam plate)", "input_source": "scripted-simulator", "stt_model": "none (text injected)", "tts_voice": "en_US-lessac-medium", "formatter_version": "1.0.0", "time_limit_s": 600}
+   2    0.000  state                {"from": null, "to": "Question"}
+   3    0.000  speak                {"speech": "question", "text": "Question. This is a sample circuit. A battery, a switch and two lamps are connected. Are the two lamps connected in series or in parallel, and what happens to lamp two if lamp one is removed? Explore the diagram with your han...
+   4    0.062  talk_start           {"state": "Question"}
+   5    0.078  speech_end           {"tag": "question#1", "completed": false}
+   6    0.078  state                {"from": "Question", "to": "Exploring"}
+   7    0.390  talk_end             {"state": "Exploring"}
+   8    0.390  utterance            {"text": "read the question", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Exploring"}
+   9    0.390  command              {"name": "read_question", "arg": null, "text": "read the question", "state": "Exploring", "source": "voice"}
+  10    0.390  speak                {"speech": "question", "text": "Question. This is a sample circuit. A battery, a switch and two lamps are connected. Are the two lamps connected in series or in parallel, and what happens to lamp two if lamp one is removed?", "tag": "question#2"}
+  11    0.406  talk_start           {"state": "Exploring"}
+  12    0.406  speech_end           {"tag": "question#2", "completed": false}
+  13    0.734  talk_end             {"state": "Exploring"}
+  14    0.734  utterance            {"text": "list the parts", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Exploring"}
+  15    0.734  command              {"name": "list_parts", "arg": null, "text": "list the parts", "state": "Exploring", "source": "voice"}
+  16    0.734  speak                {"speech": "prompt", "text": "Top left: Switch, shown closed. Top middle: Wire along the top, from the switch. Top right: Junction A, where the wire splits into two branches. Middle left: Battery, positive terminal. Centre: Lamp one, on the first branch. Mi...
+  20    0.969  gesture              {"gesture": "double_tap", "pad": 5}
+  21    0.969  speak                {"speech": "label", "text": "Lamp one, on the first branch", "tag": "label#4", "pad": 5}
+  22    0.969  speech_end           {"tag": "parts#3", "completed": false}
+  25    2.765  gesture              {"gesture": "hold", "pad": 9}
+  26    2.781  speak                {"speech": "label", "text": "Junction A, where the wire splits into two branches", "tag": "label#5", "pad": 9}
+  27    2.828  speech_end           {"tag": "label#4", "completed": false}
+  29    3.672  talk_start           {"state": "Exploring"}
+  32    3.906  speech_end           {"tag": "label#5", "completed": false}
+  34    3.922  gesture              {"gesture": "double_tap", "pad": 6}
+  35    3.922  label_queued         {"pad": 6, "text": "Lamp two, on the second branch"}
+  37    4.937  talk_end             {"state": "Exploring"}
+  38    4.937  utterance            {"text": "start answer", "seconds": 1.26, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Exploring"}
+  39    4.937  command              {"name": "start_answer", "arg": null, "text": "start answer", "state": "Exploring", "source": "voice"}
+  40    4.937  state                {"from": "Exploring", "to": "Answering"}
+  41    4.937  speak                {"speech": "prompt", "text": "Answer started. Hold the talk key and say your answer, one step at a time. Say new line for the next step, and done when you finish.", "tag": "answer#7"}
+  42    4.937  speak                {"speech": "label", "text": "Lamp two, on the second branch", "tag": "label#6", "pad": 6}
+  43    4.953  talk_start           {"state": "Answering"}
+  44    4.953  speech_end           {"tag": "label#6", "completed": false}
+  45    5.297  talk_end             {"state": "Answering"}
+  46    5.297  utterance            {"text": "R two and R three are in parallel so R two into R three divided by R two plus R three is three ohms", "seconds": 0.34, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  47    5.297  answer_line          {"line": 1, "cause": "dictation", "heard": "R two and R three are in parallel so R two into R three divided by R two plus R three is three ohms", "transcript": "R two and R three are in parallel so R two into R three divided by R two plus R three is three o...
+  48    5.297  speak                {"speech": "readback", "text": "Line 1. I wrote: R 2 and R 3 are in parallel so R 2 times R 3, all over, R 2 plus R 3 is 3 ohms. Is that right? Say yes, or say the line again.", "tag": "readback#8"}
+  49    5.312  talk_start           {"state": "Answering"}
+  50    5.312  speech_end           {"tag": "readback#8", "completed": false}
+  51    5.640  talk_end             {"state": "Answering"}
+  52    5.640  utterance            {"text": "yes", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  53    5.656  ambiguity_answer     {"line": 1, "answer": "yes", "confirmed": true, "formatted": "R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 3 Ω."}
+  54    5.656  speak                {"speech": "prompt", "text": "Line 1 kept.", "tag": "kept#9"}
+  55    5.672  talk_start           {"state": "Answering"}
+  56    5.672  speech_end           {"tag": "kept#9", "completed": false}
+  57    5.984  talk_end             {"state": "Answering"}
+  58    5.984  utterance            {"text": "new line", "seconds": 0.31, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  59    5.984  command              {"name": "new_line", "arg": null, "text": "new line", "state": "Answering", "source": "voice"}
+  60    5.984  speak                {"speech": "prompt", "text": "New line.", "tag": "new_line#10"}
+  61    6.000  talk_start           {"state": "Answering"}
+  62    6.015  speech_end           {"tag": "new_line#10", "completed": false}
+  63    6.328  talk_end             {"state": "Answering"}
+  64    6.328  utterance            {"text": "so I submit that the total is four ohms plus two ohms equals six ohms", "seconds": 0.31, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  65    6.328  answer_line          {"line": 2, "cause": "dictation", "heard": "so I submit that the total is four ohms plus two ohms equals six ohms", "transcript": "so I submit that the total is four ohms plus two ohms equals six ohms", "formatted": "So I submit that the total is 4 Ω + 2 Ω ...
+  66    6.328  speak                {"speech": "readback", "text": "Line 2: so I submit that the total is 4 ohms plus 2 ohms equals 6 ohms.", "tag": "readback#11"}
+  70    6.578  gesture              {"gesture": "double_tap", "pad": 2}
+  71    6.578  speak                {"speech": "label", "text": "Wire along the bottom, returning to the battery", "tag": "label#12", "pad": 2}
+  73    7.437  speech_end           {"tag": "readback#11", "completed": false}
+  74    7.469  talk_start           {"state": "Answering"}
+  75    7.797  talk_end             {"state": "Answering"}
+  76    7.797  utterance            {"text": "", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  77    7.812  nothing_heard        {"state": "Answering"}
+  78    7.828  talk_start           {"state": "Answering"}
+  79    8.172  talk_end             {"state": "Answering"}
+  80    8.187  utterance            {"text": "change line one", "seconds": 0.36, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  81    8.187  command              {"name": "change_line", "arg": 1, "text": "change line one", "state": "Answering", "source": "voice"}
+  82    8.187  speak                {"speech": "prompt", "text": "Say the new line 1.", "tag": "change#13"}
+  83    8.187  talk_start           {"state": "Answering"}
+  84    8.203  speech_end           {"tag": "change#13", "completed": false}
+  85    8.265  speech_end           {"tag": "label#12", "completed": false}
+  86    8.531  talk_end             {"state": "Answering"}
+  87    8.531  utterance            {"text": "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  88    8.531  line_replaced        {"line": 1, "old_transcript": "R two and R three are in parallel so R two into R three divided by R two plus R three is three ohms", "old_formatted": "R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 3 Ω.", "edits": 1}
+  89    8.531  answer_line          {"line": 1, "cause": "change", "heard": "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms", "transcript": "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms", "fo...
+  90    8.531  speak                {"speech": "readback", "text": "Line 1: R 2 and R 3 are in parallel so R 2 times R 3, all over, R 2 plus R 3 is 2 ohms.", "tag": "readback#14"}
+  91    8.562  talk_start           {"state": "Answering"}
+  92    8.562  speech_end           {"tag": "readback#14", "completed": false}
+  93    8.890  talk_end             {"state": "Answering"}
+  94    8.890  utterance            {"text": "done", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Answering"}
+  95    8.890  command              {"name": "done", "arg": null, "text": "done", "state": "Answering", "source": "voice"}
+  96    8.890  state                {"from": "Answering", "to": "Review"}
+  97    8.890  speak                {"speech": "readback", "text": "Your answer has 2 lines. Line 1: R 2 and R 3 are in parallel so R 2 times R 3, all over, R 2 plus R 3 is 2 ohms. Line 2: so I submit that the total is 4 ohms plus 2 ohms equals 6 ohms. Say submit, or say change line and its n...
+  98    8.906  talk_start           {"state": "Review"}
+  99    8.906  speech_end           {"tag": "readback#15", "completed": false}
+ 100    9.250  talk_end             {"state": "Review"}
+ 101    9.250  utterance            {"text": "submit", "seconds": 0.34, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Review"}
+ 102    9.250  command              {"name": "submit", "arg": null, "text": "submit", "state": "Review", "source": "voice"}
+ 103    9.250  speak                {"speech": "prompt", "text": "Submit your answer? Say yes to submit, or no to keep working.", "tag": "confirm#16"}
+ 104    9.265  talk_start           {"state": "Review"}
+ 105    9.265  speech_end           {"tag": "confirm#16", "completed": false}
+ 106    9.594  talk_end             {"state": "Review"}
+ 107    9.594  utterance            {"text": "no", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Review"}
+ 108    9.594  confirm              {"command": "submit", "arg": null, "answer": "no", "confirmed": false, "source": "voice"}
+ 109    9.594  speak                {"speech": "prompt", "text": "Cancelled. Nothing was changed.", "tag": "cancelled#17"}
+ 110    9.609  talk_start           {"state": "Review"}
+ 111    9.609  speech_end           {"tag": "cancelled#17", "completed": false}
+ 112    9.937  talk_end             {"state": "Review"}
+ 113    9.937  utterance            {"text": "what do I do now", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Review"}
+ 114    9.937  not_understood       {"text": "what do I do now", "state": "Review"}
+ 115    9.937  speak                {"speech": "prompt", "text": "Sorry, I didn't catch that. Say help to hear what you can say.", "tag": "unknown#18"}
+ 116    9.953  talk_start           {"state": "Review"}
+ 117    9.953  speech_end           {"tag": "unknown#18", "completed": false}
+ 118   10.281  talk_end             {"state": "Review"}
+ 119   10.281  utterance            {"text": "submit", "seconds": 0.33, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Review"}
+ 120   10.281  command              {"name": "submit", "arg": null, "text": "submit", "state": "Review", "source": "voice"}
+ 121   10.281  speak                {"speech": "prompt", "text": "Submit your answer? Say yes to submit, or no to keep working.", "tag": "confirm#19"}
+ 122   10.297  talk_start           {"state": "Review"}
+ 123   10.312  speech_end           {"tag": "confirm#19", "completed": false}
+ 124   10.625  talk_end             {"state": "Review"}
+ 125   10.625  utterance            {"text": "yes", "seconds": 0.31, "stt_latency_s": 0.0, "skipped": "", "wav": null, "state": "Review"}
+ 126   10.625  confirm              {"command": "submit", "arg": null, "answer": "yes", "confirmed": true, "source": "voice"}
+ 127   10.625  state                {"from": "Review", "to": "Submitted"}
+ 128   10.625  final_answer         {"lines": [{"transcript": "R two and R three are in parallel so R two times R three all over R two plus R three is two ohms", "formatted": "R₂ and R₃ are in parallel so (R₂ × R₃) / (R₂ + R₃) is 2 Ω."}, {"transcript": "so I submit that the total is four ohms...
+ 129   10.625  result_written       {"file": "C:\\dev\\Kolam\\dryrun_output\\results.csv", "session_id": "20261220-204242-ac0e", "submitted_at_utc": "2026-12-20T15:12:53.571+00:00", "plate": "sample_plate.json", "time_to_submit_s": 10.625, "labels_heard": 4, "edits": 1, "answer_sha256": "9b91...
+ 130   10.625  speak                {"speech": "prompt", "text": "Your answer has been submitted. Thank you.", "tag": "submitted#20"}
+ 134   11.375  gesture              {"gesture": "double_tap", "pad": 4}
+ 135   11.375  speak                {"speech": "label", "text": "Battery, positive terminal", "tag": "label#21", "pad": 4}
+ 136   11.406  speech_end           {"tag": "submitted#20", "completed": false}
+ 138   12.469  session_end          {"reason": "app closed", "state": "Submitted"}
 
-47 of 47 checks passed.
+52 of 52 checks passed.
 ```
 
 ## Known limits
 
 - **No real hardware yet.** See the status table. The first hour with the board should go to wiring, `tune.py`, and checking that each pad reports its own number.
 - **No human voice yet.** Speech recognition was measured on synthetic speech, which is cleaner than a person at a laptop microphone. Accents, quiet speech and room noise will cost accuracy. Run `check_audio.py` and one full practice session with the real speaker before filming.
-- **Whisper is not a perfect verbatim recorder.** It tends to drop "um", stutters and false starts, and it chooses the punctuation. Nothing after Whisper rewrites the text, but Whisper itself can smooth speech.
-- **"Change the last sentence" relies on Whisper's full stops.** If the answer came out as one sentence, the whole answer is replaced.
-- **An answer ends after 3 seconds of silence.** A student who pauses longer to think is cut off and has to use "change the last sentence" or "start again". Raise `ANSWER_END_SILENCE_S`, or tell students Space ends it and set a long timeout.
-- **No talking over the station.** The microphone is ignored while the station speaks and for 0.45 s after, so that it never hears itself. A command said during the read-back is not heard; wait for it to finish, or use the keys.
-- **Commands are matched on short utterances only** (six words or fewer), so thinking aloud does not trigger them. An unclear command gets "Sorry, I did not catch that".
-- **Loudspeakers in a loud room** can still cause false "did not catch that" prompts. Headphones for the student avoid this.
+- **Whisper is not a perfect verbatim recorder.** It tends to drop "um", stutters and false starts, and it chooses the punctuation. The transcript is stored exactly as Whisper gave it, but Whisper itself can smooth speech.
+- **The first 0.2 s after the talk key goes down is not recorded,** so that the "microphone on" tone is not in the recording. A student who speaks before the tone ends loses the start of the first word. Wait for the tone. (`TALK_SKIP_S` in config.py.)
+- **The formatter depends on how Whisper spells things.** It was built against the spellings seen so far ("R two", "R-two", "R1"). Lower-case single letters ("a plus b") are not treated as symbols, and a capital "A" or "I" counts as a symbol only next to an operator. Anything it does not recognise is left as words, which is safe but less tidy.
+- **"new line" and "next step" inside dictation always split the line,** even in a sentence such as "the next step is to add R one".
+- **The ambiguity question is asked once,** straight after the line is dictated. If the student goes on without answering, the line stays as written and the final answer records that it was not confirmed.
+- **The no-additions check compares content tokens, not meaning.** It guarantees the formatted line has the same words, numbers and operators in the same order as the transcript. Brackets are layout, so it cannot tell a right grouping from a wrong one; that is what the ambiguity question is for.
+- **Commands are whole utterances of six words or fewer.** "Change line two" must be said on its own, in one talk.
+- **Loudspeakers:** the microphone is only open while the talk key is held and speech stops when it goes down, so the station does not hear itself.
 - **A hand laid down slowly, one finger at a time, speaks the last pad it lands on,** because that pad was then held alone for 0.7 s. So does a single finger that simply rests on one pad. This follows the gesture rule as specified.
 - **Double tap is strict.** If another pad changes between the two taps, it does not count. Crosstalk between pads will therefore break double taps; fix it in the thresholds. Hold is more forgiving: it restarts its 0.7 s after a neighbour blips.
 - **Keyboard simulator:** many keyboards cannot report certain three-key combinations, so resting-hand tests with keys can miss a key.

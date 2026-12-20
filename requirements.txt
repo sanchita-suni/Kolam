@@ -4,6 +4,7 @@ piper-tts>=1.9,<2             # text to speech
 sounddevice>=0.5              # microphone and speaker
 numpy>=1.26
 pyserial>=3.5                 # the pad board
+rapidfuzz>=3                  # close matching of spoken commands
 nvidia-cublas-cu12            # CUDA libraries for the GPU, so no separate CUDA install is needed
 nvidia-cudnn-cu12>=9,<10
 pytest>=8                     # tests only

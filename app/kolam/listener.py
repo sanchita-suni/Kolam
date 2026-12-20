@@ -1,18 +1,13 @@
-"""Microphone handling: command listening and answer recording.
+"""Microphone handling: push to talk.
 
-One thread reads 30 ms blocks from a microphone object and is always in one
-of two modes:
-
-  command  cut the stream into short utterances, transcribe each one and
-           report the text. Muted while the station itself is speaking, so
-           it never hears its own voice as a command.
-  answer   record everything until Space, a long silence or the time limit,
-           showing a live partial transcript, then transcribe the whole
-           recording once and report it.
+One thread reads 30 ms blocks from a microphone object all the time (which
+keeps the level meter alive). Between start_talk() and stop_talk() it keeps
+the audio; on stop it transcribes the whole of it once and posts exactly one
+"utterance" event, with empty text if nothing was said.
 
 The microphone object only needs start(), stop() and read(timeout) returning
-(timestamp, block) or None. The live one wraps sounddevice; the dry run
-uses ScriptedMic to play prepared audio into the same code path.
+(timestamp, block) or None. The live one wraps sounddevice; ScriptedMic
+plays prepared audio into the same code path.
 """
 from __future__ import annotations
 
@@ -23,7 +18,7 @@ import time
 import numpy as np
 
 from . import config
-from .vad import EnergyGate, UtteranceSegmenter, rms
+from .vad import rms
 
 
 class LiveMic:
@@ -122,31 +117,28 @@ class Listener(threading.Thread):
         super().__init__(name="listener", daemon=True)
         self.mic = mic
         self.stt = transcriber
-        self.is_speaking = is_speaking
+        self.is_speaking = is_speaking  # kept for the controller's factory signature
         self.post = post
         self.block_s = config.MIC_BLOCK / config.MIC_RATE
-        self.gate = EnergyGate(config.VAD_MIN_RMS, config.VAD_FLOOR_RATIO)
-        self.segmenter = UtteranceSegmenter(
-            self.gate, self.block_s, config.COMMAND_END_SILENCE_S,
-            config.COMMAND_MIN_S, config.COMMAND_MAX_S,
-        )
         self._lock = threading.Lock()
         self._running = True
-        self._answer_request = None     # (mode, start time) set by start_answer()
+        self._talk_from = None          # set while the talk key is held: keep audio from this time on
         self._stop_request = False
-        self._mute_until = 0.0
+        self._blocks: list = []
         self.level = 0.0                # latest loudness, for the on-screen meter
         self.in_speech = False
 
     # ------------------------------------------------- called by the controller
-    def start_answer(self, mode: str) -> None:
+    def start_talk(self) -> None:
         with self._lock:
-            self._answer_request = (mode, time.monotonic())
+            self._talk_from = time.monotonic() + config.TALK_SKIP_S    # skip the "microphone on" tone
             self._stop_request = False
+            self._blocks = []
 
-    def stop_answer(self) -> None:
+    def stop_talk(self) -> None:
         with self._lock:
-            self._stop_request = True
+            if self._talk_from is not None:
+                self._stop_request = True
 
     def shutdown(self) -> None:
         self._running = False
@@ -156,97 +148,42 @@ class Listener(threading.Thread):
         self.mic.start()
         try:
             while self._running:
+                item = self.mic.read(0.05)
                 with self._lock:
-                    request, self._answer_request = self._answer_request, None
-                if request is not None:
-                    self._record_answer(*request)
-                    self.segmenter.reset()
+                    talk_from, stop = self._talk_from, self._stop_request
+                if item is not None:
+                    stamp, block = item
+                    self.level = rms(block)
+                    if talk_from is not None and stamp >= talk_from:
+                        self._blocks.append(block)
+                self.in_speech = talk_from is not None and self.level >= config.VAD_MIN_RMS
+                if talk_from is None:
                     continue
-                item = self.mic.read(0.1)
-                if item is None:
-                    continue
-                stamp, block = item
-                self.level = rms(block)
-                if self.is_speaking():
-                    self._mute_until = time.monotonic() + config.MUTE_TAIL_S
-                if stamp < self._mute_until:
-                    self.segmenter.reset()
+                too_long = len(self._blocks) * self.block_s >= config.TALK_MAX_S
+                if stop or too_long:
+                    with self._lock:
+                        self._talk_from = None
+                        self._stop_request = False
+                        blocks, self._blocks = self._blocks, []
                     self.in_speech = False
-                    continue
-                blocks = self.segmenter.feed(block)
-                self.in_speech = self.segmenter._active
-                if blocks:
-                    if self.is_speaking():      # the station started talking over it
-                        continue
-                    audio = np.concatenate(blocks)
-                    try:
-                        text = self.stt.transcribe_command(audio)
-                    except Exception as exc:    # noqa: BLE001 - keep listening whatever happens
-                        self.post("error", where="command transcription", message=str(exc))
-                        continue
-                    self.post("utterance", text=text, seconds=round(len(audio) / config.MIC_RATE, 2))
+                    self._finish(blocks, "limit" if too_long and not stop else "released")
         finally:
             self.mic.stop()
 
-    def _record_answer(self, mode: str, started: float) -> None:
-        skip_before = started + 0.12            # do not record the tail of the beep
-        blocks: list = []
-        speech_seen = False
-        silence_s = 0.0
-        speech_s = 0.0
-        last_partial = time.monotonic()
-        reason = "limit"
-        gate = EnergyGate(config.VAD_MIN_RMS, config.VAD_FLOOR_RATIO)
-        gate.floor = self.gate.floor
-        self.post("recording_started", mode=mode)
-        while self._running:
-            with self._lock:
-                if self._stop_request:
-                    self._stop_request = False
-                    reason = "space"
-                    break
-            item = self.mic.read(0.1)
-            if item is None:
-                continue
-            stamp, block = item
-            if stamp < skip_before:
-                continue
-            blocks.append(block)
-            self.level = rms(block)
-            total_s = len(blocks) * self.block_s
-            if gate.is_speech(self.level):
-                speech_seen = True
-                speech_s += self.block_s
-                silence_s = 0.0
-            else:
-                silence_s += self.block_s
-            self.in_speech = silence_s < 0.3 and speech_seen
-            if speech_seen and silence_s >= config.ANSWER_END_SILENCE_S:
-                reason = "silence"
-                break
-            if not speech_seen and total_s >= config.ANSWER_NO_SPEECH_S:
-                reason = "no_speech"
-                break
-            if total_s >= config.ANSWER_MAX_S:
-                reason = "limit"
-                break
-            now = time.monotonic()
-            if speech_seen and total_s <= 45.0 and now - last_partial >= config.PARTIAL_EVERY_S:
-                try:
-                    text, _ = self.stt.transcribe_answer(np.concatenate(blocks))
-                    self.post("partial", text=text)
-                except Exception as exc:        # noqa: BLE001 - a failed preview must not lose the answer
-                    self.post("error", where="live transcript", message=str(exc))
-                last_partial = time.monotonic()
-        self.in_speech = False
+    def _finish(self, blocks: list, reason: str) -> None:
         audio = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
         seconds = round(len(audio) / config.MIC_RATE, 2)
-        self.post("recording_ended", reason=reason, seconds=seconds)
-        text, latency = "", 0.0
-        if speech_s >= 0.2:
+        loudest = max((rms(block) for block in blocks), default=0.0)
+        text, latency, skipped = "", 0.0, ""
+        if seconds < config.TALK_MIN_S:
+            skipped = "too short"
+        elif loudest < config.VAD_MIN_RMS:
+            skipped = "silent"
+        else:
             try:
                 text, latency = self.stt.transcribe_answer(audio)
-            except Exception as exc:            # noqa: BLE001
-                self.post("error", where="answer transcription", message=str(exc))
-        self.post("recording_done", text=text, audio=audio, seconds=seconds,
-                  latency=round(latency, 3), mode=mode, reason=reason)
+            except Exception as exc:    # noqa: BLE001 - keep listening whatever happens
+                self.post("error", where="transcription", message=str(exc))
+                skipped = "error"
+        self.post("utterance", text=text, audio=audio, seconds=seconds, latency=round(latency, 3),
+                  reason=reason, skipped=skipped)
