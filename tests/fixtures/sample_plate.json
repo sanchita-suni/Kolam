@@ -1,0 +1,16 @@
+{
+  "title": "SAMPLE plate for tests and dry runs (not a real exam plate)",
+  "question": "This is a sample circuit. A battery, a switch and two lamps are connected. Are the two lamps connected in series or in parallel, and what happens to lamp two if lamp one is removed?",
+  "answer_key": "The lamps are in parallel. Lamp two stays lit because it has its own path to the battery.",
+  "pads": {
+    "1": "Battery, negative terminal",
+    "2": "Wire along the bottom, returning to the battery",
+    "3": "Junction B, where the two lamp branches join again",
+    "4": "Battery, positive terminal",
+    "5": "Lamp one, on the first branch",
+    "6": "Lamp two, on the second branch",
+    "7": "Switch, shown closed",
+    "8": "Wire along the top, from the switch",
+    "9": "Junction A, where the wire splits into two branches"
+  }
+}

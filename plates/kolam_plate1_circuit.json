@@ -1,0 +1,45 @@
+{
+  "plate": 1,
+  "id": "kolam_plate1_circuit",
+  "title": "Series-parallel circuit",
+  "question": "The diagram shows a 12 volt battery, a closed key, an ammeter and resistor R1 in series with a parallel pair, R2 and R3. Find the total resistance of the circuit and the reading of the ammeter.",
+  "answer_key": "Answer: R2 and R3 in parallel give 2 ohms; total 6 ohms; ammeter reads 2 amperes.",
+  "pads": {
+    "1": {
+      "cell": "BL",
+      "label": "Junction B, the large dot. The two branches join here and return to the battery."
+    },
+    "2": {
+      "cell": "BM",
+      "label": "Resistor R3, 3 ohms, the zigzag on the lower branch."
+    },
+    "3": {
+      "cell": "BR",
+      "label": "Wire from junction A to resistor R3."
+    },
+    "4": {
+      "cell": "ML",
+      "label": "Battery, 12 volts, drawn as two cells. In each cell the long thin plate is positive and the short thick plate is negative."
+    },
+    "5": {
+      "cell": "MM",
+      "label": "Resistor R2, 6 ohms, the zigzag on the upper branch."
+    },
+    "6": {
+      "cell": "MR",
+      "label": "Junction A, the large dot. The circuit splits into two branches here."
+    },
+    "7": {
+      "cell": "TL",
+      "label": "Key, closed. Two curved brackets with a dot between them. The circuit is switched on."
+    },
+    "8": {
+      "cell": "TM",
+      "label": "Resistor R1, 4 ohms, the zigzag. It is in series with the battery."
+    },
+    "9": {
+      "cell": "TR",
+      "label": "Ammeter, the circle with the letter A in braille. It measures the current from the battery."
+    }
+  }
+}
