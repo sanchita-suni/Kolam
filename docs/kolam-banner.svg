@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" role="img"
+ aria-label="Kolam: read a circuit with your fingers, answer with your voice">
+<title>Kolam</title>
+<style>
+.loop0{stroke-dasharray:1;stroke-dashoffset:1;animation:draw0 14.0s linear infinite}
+@keyframes draw0{0%,4.00%{stroke-dashoffset:1;opacity:1}13.00%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot0{animation:dot0 14.0s linear infinite}
+@keyframes dot0{0%,3.00%{fill:#8b949e;r:7px}5.50%{fill:#f2cc60;r:12px}12.00%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop1{stroke-dasharray:1;stroke-dashoffset:1;animation:draw1 14.0s linear infinite}
+@keyframes draw1{0%,8.20%{stroke-dashoffset:1;opacity:1}17.20%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot1{animation:dot1 14.0s linear infinite}
+@keyframes dot1{0%,7.20%{fill:#8b949e;r:7px}9.70%{fill:#f2cc60;r:12px}16.20%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop2{stroke-dasharray:1;stroke-dashoffset:1;animation:draw2 14.0s linear infinite}
+@keyframes draw2{0%,12.40%{stroke-dashoffset:1;opacity:1}21.40%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot2{animation:dot2 14.0s linear infinite}
+@keyframes dot2{0%,11.40%{fill:#8b949e;r:7px}13.90%{fill:#f2cc60;r:12px}20.40%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop3{stroke-dasharray:1;stroke-dashoffset:1;animation:draw3 14.0s linear infinite}
+@keyframes draw3{0%,16.60%{stroke-dashoffset:1;opacity:1}25.60%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot3{animation:dot3 14.0s linear infinite}
+@keyframes dot3{0%,15.60%{fill:#8b949e;r:7px}18.10%{fill:#f2cc60;r:12px}24.60%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop4{stroke-dasharray:1;stroke-dashoffset:1;animation:draw4 14.0s linear infinite}
+@keyframes draw4{0%,20.80%{stroke-dashoffset:1;opacity:1}29.80%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot4{animation:dot4 14.0s linear infinite}
+@keyframes dot4{0%,19.80%{fill:#8b949e;r:7px}22.30%{fill:#f2cc60;r:12px}28.80%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop5{stroke-dasharray:1;stroke-dashoffset:1;animation:draw5 14.0s linear infinite}
+@keyframes draw5{0%,25.00%{stroke-dashoffset:1;opacity:1}34.00%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot5{animation:dot5 14.0s linear infinite}
+@keyframes dot5{0%,24.00%{fill:#8b949e;r:7px}26.50%{fill:#f2cc60;r:12px}33.00%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop6{stroke-dasharray:1;stroke-dashoffset:1;animation:draw6 14.0s linear infinite}
+@keyframes draw6{0%,29.20%{stroke-dashoffset:1;opacity:1}38.20%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot6{animation:dot6 14.0s linear infinite}
+@keyframes dot6{0%,28.20%{fill:#8b949e;r:7px}30.70%{fill:#f2cc60;r:12px}37.20%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop7{stroke-dasharray:1;stroke-dashoffset:1;animation:draw7 14.0s linear infinite}
+@keyframes draw7{0%,33.40%{stroke-dashoffset:1;opacity:1}42.40%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot7{animation:dot7 14.0s linear infinite}
+@keyframes dot7{0%,32.40%{fill:#8b949e;r:7px}34.90%{fill:#f2cc60;r:12px}41.40%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.loop8{stroke-dasharray:1;stroke-dashoffset:1;animation:draw8 14.0s linear infinite}
+@keyframes draw8{0%,37.60%{stroke-dashoffset:1;opacity:1}46.60%{stroke-dashoffset:0;opacity:1}
+90%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.dot8{animation:dot8 14.0s linear infinite}
+@keyframes dot8{0%,36.60%{fill:#8b949e;r:7px}39.10%{fill:#f2cc60;r:12px}45.60%{fill:#f2cc60;r:8px}
+90%{fill:#f2cc60;r:8px}97%,100%{fill:#8b949e;r:7px}}
+.rise{animation:rise 14.0s ease-out infinite}
+@keyframes rise{0%{opacity:0;transform:translateY(10px)}8%,100%{opacity:1;transform:translateY(0)}}
+.pulse{animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}
+path{stroke-dashoffset:0!important}circle{fill:#f2cc60}}
+text{font-family:'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif}</style>
+<rect width="1200" height="400" rx="22" fill="#0d1117"/>
+<rect x="28" y="28" width="344" height="344" rx="18" fill="#161b22"/>
+<path class="loop0" d="M85.0,85.0 Q108.0,36.7 131.0,85.0 L154.0,108.0 L131.0,131.0 L108.0,154.0 L85.0,131.0 Q36.7,108.0 85.0,85.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot0" cx="108" cy="108" r="7" fill="#8b949e"/>
+<path class="loop1" d="M177.0,85.0 Q200.0,36.7 223.0,85.0 L246.0,108.0 L223.0,131.0 L200.0,154.0 L177.0,131.0 L154.0,108.0 L177.0,85.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot1" cx="200" cy="108" r="7" fill="#8b949e"/>
+<path class="loop2" d="M269.0,85.0 Q292.0,36.7 315.0,85.0 Q363.3,108.0 315.0,131.0 L292.0,154.0 L269.0,131.0 L246.0,108.0 L269.0,85.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot2" cx="292" cy="108" r="7" fill="#8b949e"/>
+<path class="loop3" d="M85.0,177.0 L108.0,154.0 L131.0,177.0 L154.0,200.0 L131.0,223.0 L108.0,246.0 L85.0,223.0 Q36.7,200.0 85.0,177.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot3" cx="108" cy="200" r="7" fill="#8b949e"/>
+<path class="loop4" d="M177.0,177.0 L200.0,154.0 L223.0,177.0 L246.0,200.0 L223.0,223.0 L200.0,246.0 L177.0,223.0 L154.0,200.0 L177.0,177.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot4" cx="200" cy="200" r="7" fill="#8b949e"/>
+<path class="loop5" d="M269.0,177.0 L292.0,154.0 L315.0,177.0 Q363.3,200.0 315.0,223.0 L292.0,246.0 L269.0,223.0 L246.0,200.0 L269.0,177.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot5" cx="292" cy="200" r="7" fill="#8b949e"/>
+<path class="loop6" d="M85.0,269.0 L108.0,246.0 L131.0,269.0 L154.0,292.0 L131.0,315.0 Q108.0,363.3 85.0,315.0 Q36.7,292.0 85.0,269.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot6" cx="108" cy="292" r="7" fill="#8b949e"/>
+<path class="loop7" d="M177.0,269.0 L200.0,246.0 L223.0,269.0 L246.0,292.0 L223.0,315.0 Q200.0,363.3 177.0,315.0 L154.0,292.0 L177.0,269.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot7" cx="200" cy="292" r="7" fill="#8b949e"/>
+<path class="loop8" d="M269.0,269.0 L292.0,246.0 L315.0,269.0 Q363.3,292.0 315.0,315.0 Q292.0,363.3 269.0,315.0 L246.0,292.0 L269.0,269.0 Z" pathLength="1" fill="none" stroke="#f0f6fc" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="dot8" cx="292" cy="292" r="7" fill="#8b949e"/>
+<g class="rise">
+<text x="440" y="178" font-size="118" font-weight="700" letter-spacing="14" fill="#f0f6fc">KOLAM</text>
+<text x="444" y="236" font-size="27" fill="#f0f6fc">Read a circuit with your fingers. Answer with your voice.</text>
+<text x="444" y="296" font-size="25" fill="#f2cc60" letter-spacing="1">nine pads  ·  one talk key  ·  zero cloud</text>
+</g>
+<circle class="pulse" cx="454" cy="338" r="7" fill="#da3633"/>
+<text x="472" y="346" font-size="20" fill="#8b949e">a tactile exam station, fully offline</text>
+</svg>

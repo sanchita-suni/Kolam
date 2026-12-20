@@ -1,12 +1,86 @@
+<p align="center">
+  <img src="docs/kolam-banner.svg" alt="Kolam: read a circuit with your fingers, answer with your voice. Nine pads, one talk key, zero cloud." width="100%">
+</p>
+
+<p align="center">
+  <img alt="Python 3.11" src="https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white">
+  <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-0078D4">
+  <img alt="Fully offline" src="https://img.shields.io/badge/cloud-none-2ea043">
+  <img alt="No language model in the formatter" src="https://img.shields.io/badge/formatter-rules%2C%20no%20LLM-f2cc60">
+  <img alt="238 unit tests pass" src="https://img.shields.io/badge/unit%20tests-238%20pass-2ea043">
+  <img alt="Not yet tried on the real board or with a human voice" src="https://img.shields.io/badge/real%20board%20%26%20human%20voice-not%20yet%20tried-da3633">
+</p>
+
 # Kolam
 
-An exam station for reading a tactile circuit diagram by touch and answering by voice.
+> **An exam station for reading a tactile circuit diagram by touch and answering by voice.**
 
 A student who cannot see the page puts their hands on a 3D-printed plate. Nine capacitive pads sit under the plate in a 3x3 grid. A deliberate gesture on a part of the diagram speaks its name. The student has exactly two inputs: the pads, and one talk key (hold Space to talk, release to stop). Everything else is done by voice: hearing the question, dictating the answer line by line, changing a line, and submitting. Each answer line is kept twice: the transcript word for word, and an exam-format version (R₂, ×, Ω, brackets) made from it by fixed rules that change notation and layout only. Everything is logged.
 
 Author: Sanchita Sunil
 
-## Status: what has and has not been tested
+## ✋ 🎙️ 📝 The idea in three moves
+
+| | Move | What happens |
+|:-:|---|---|
+| ✋ | **Touch** | Double tap a part of the raised diagram, or hold it still, and the station says what it is. A resting hand says nothing. |
+| 🎙️ | **Talk** | Hold Space and speak. That one key is the only key. "List the parts", "start answer", "change line two", "submit". |
+| 📝 | **Answer** | Every line is kept twice: the words exactly as said, and the same line in exam notation. Nothing is added, removed or corrected. |
+
+<p align="center">
+  <img src="docs/talk-to-answer.svg" alt="Animation: the Space key is held, the banner turns red and says LISTENING, the spoken words appear as the transcript, then the same line appears in exam notation and the station asks if the grouping is right." width="100%">
+</p>
+<p align="center"><sub>An illustration of the flow, not a screen recording.</sub></p>
+
+## 🔲 Under the student's fingers
+
+Nine pads sit under the plate. Pad 1 is bottom left, pad 9 is top right, the same layout as a number pad. For the plate in this repo (`plates/kolam_plate1_circuit.json`, a 12 V series-parallel circuit):
+
+| | left | middle | right |
+|:-:|:-:|:-:|:-:|
+| **top** | **7** · Key, closed | **8** · R₁, 4 Ω | **9** · Ammeter |
+| **middle** | **4** · Battery, 12 V | **5** · R₂, 6 Ω | **6** · Junction A |
+| **bottom** | **1** · Junction B | **2** · R₃, 3 Ω | **3** · Wire from A to R₃ |
+
+Nothing about a plate is built into the app. Every spoken word comes from the plate file.
+
+## 🧭 A session, start to finish
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Question
+    Question --> Exploring: question read, or first pad touched
+    Exploring --> Answering: say start answer
+    Answering --> Review: say done
+    Review --> Answering: say start answer
+    Review --> Submitted: say submit, then yes
+    Submitted --> [*]
+```
+
+Pads speak in every one of these states. So do "read the question", "list the parts", "time" and "help".
+
+## 🔀 What happens to every sentence
+
+```mermaid
+flowchart TD
+    A(["Hold Space and speak"]) --> B["Speech to text, on the laptop's GPU"]
+    B --> C{"Is the WHOLE utterance a command?<br/>six words or fewer, match 85 or more"}
+    C -- "yes" --> D["Short high tone, run the command"]
+    D --> D2{"Submit, start again or delete?"}
+    D2 -- "yes" --> D3["Ask for a spoken yes.<br/>Anything else cancels"]
+    C -- "no, while answering" --> E["Dictation.<br/>Store the transcript, untouched"]
+    C -- "no, anywhere else" --> X["Low tone.<br/>Sorry, I didn't catch that"]
+    E --> F["Formatter: notation and layout only"]
+    F --> G{"Same content, same order,<br/>nothing added?"}
+    G -- "yes" --> H["Keep the formatted line"]
+    G -- "no" --> I["Use the transcript as the line.<br/>Log formatter_fallback"]
+    H --> J{"Was the grouping a guess?"}
+    J -- "yes" --> K["Read back and ask: Is that right?"]
+    J -- "no" --> L["Read back in maths speech"]
+```
+
+## 🧪 Honest status: what has and has not been tested
 
 Read this before relying on anything.
 
@@ -24,7 +98,7 @@ Read this before relying on anything.
 | `app/tune.py` | Parsing and threshold suggestion unit tested. **Never run against a board** |
 | The real plate file | `plates/kolam_plate1_circuit.json` loads and was used for the window run. The dry run and the tests use `tests/fixtures/sample_plate.json`, a made-up stand-in |
 
-## Setup (once)
+## ⚙️ Setup (once)
 
 Windows, Python 3.11, an NVIDIA GPU with a current driver. No separate CUDA install is needed.
 
@@ -48,7 +122,7 @@ Put the plate file at `plates\kolam_plate1_circuit.json`. Format:
 
 Pad 1 is bottom-left, numbering goes row by row, pad 9 is top-right. A pad entry may also be an object with a `"label"` field. The app refuses to start, with a message saying what is wrong, if a pad is missing or empty. The answer key is loaded but never shown or spoken; this MVP does not grade.
 
-## Run
+## ▶️ Run
 
 ```
 run.bat                              keyboard simulator
@@ -79,7 +153,7 @@ The student uses the pads and **one key: hold Space to talk, release to stop.** 
 4. **Review.** Say **"done"**. The whole answer is read back, then: "Say submit, or say change line and its number."
 5. **Submitted.** Say **"submit"**, then **"yes"**. The answer, its SHA-256 and the timings are written.
 
-### What the student can say
+### 🗣️ What the student can say
 
 An utterance is a command only if **all** of it is the command: lower-cased, punctuation stripped, "please" and "kolam" dropped, six words or fewer, matching exactly or closely (rapidfuzz ratio 85 or more; phrases under six letters such as "done" and "stop" must match exactly). "Submit" is a command. "So I submit that R is six ohms" is dictation.
 
@@ -102,7 +176,7 @@ An utterance is a command only if **all** of it is the command: lower-cased, pun
 
 Submit, start again and delete need a spoken **yes**. Anything other than yes cancels. Outside Answering, an utterance that is not a command gets: "Sorry, I didn't catch that. Say help to hear what you can say."
 
-### The answer: transcript and exam format
+### 📝 The answer: transcript and exam format
 
 Every answer line is stored twice:
 
@@ -160,7 +234,7 @@ For the camera: the five states with the current one lit, a banner that turns re
 - grey pad: resting hand
 - yellow pad: its label is being spoken (the label text is shown under the grid)
 
-## What gets written
+## 🧾 What gets written
 
 **`sessions\<session id>\audit.jsonl`**: one JSON object per line, appended and flushed to disk as it happens, never rewritten. Each line has a sequence number, a UTC timestamp and seconds since session start. Events:
 
@@ -191,7 +265,10 @@ The SHA-256 covers both versions of every line. It is the hash of the UTF-8 JSON
 
 **`results.csv`**: one row per submitted session: `session_id, submitted_at_utc, plate, time_to_submit_s, labels_heard, edits, answer_sha256, formatter_version, answer_formatted, answer_transcript` (lines separated by a line break inside the cell). Time runs from the moment the question starts to the moment of submit. Edits counts lines changed, lines deleted and "start again". A results.csv written by the earlier version has other columns; it is renamed to `results-before-<time>.csv`, untouched, and a new file is started.
 
-## Hardware
+<details>
+<summary><b>🔌 Hardware: boards, wiring, flashing, serial protocol (click to open)</b></summary>
+
+## 🔌 Hardware
 
 One printed plate, 180 x 130 mm, on a base with nine pads:
 
@@ -250,7 +327,12 @@ Open the sketch in the Arduino IDE, pick the board and port, upload. Serial is 1
 | `CAL` | PC to board | release everything, measure a fresh baseline |
 | `RAW` / `RUN` | PC to board | start / stop streaming raw values |
 
-## Tuning thresholds through the plate
+</details>
+
+<details>
+<summary><b>🎚️ Tuning the touch thresholds through the plate</b></summary>
+
+## 🎚️ Tuning thresholds through the plate
 
 Every threshold is a constant at the top of the sketch. The defaults are guesses; 3 mm of PLA makes the signal small, so expect to change them.
 
@@ -272,7 +354,12 @@ If a pad is weak (delta under about three times the noise):
 
 Gesture timing lives in `app\kolam\config.py`: `HOLD_S` (0.7), `REST_S` (3.0), `TAP_MAX_S` (0.35), `DOUBLE_GAP_S` (0.40), `GROUP_S` (0.30). Microphone settings are in the same file: `ANSWER_END_SILENCE_S` (3.0) and `VAD_MIN_RMS` (raise it in a noisy room).
 
-## Speech to text
+</details>
+
+<details>
+<summary><b>👂 Speech to text: models and measured latency</b></summary>
+
+## 👂 Speech to text
 
 faster-whisper on the GPU, English only, loaded from `models\whisper`.
 
@@ -300,7 +387,12 @@ Settings that serve "word for word":
 
 Re-run the measurement any time with `.venv\Scripts\python app\bench_stt.py` (add `--wav my.wav --text "what I said"` to test a real recording).
 
-## Text to speech
+</details>
+
+<details>
+<summary><b>🔊 Text to speech: voices compared</b></summary>
+
+## 🔊 Text to speech
 
 **Voice: Piper `en_US-lessac-medium`**, played through sounddevice.
 
@@ -322,7 +414,9 @@ Speed does not affect pad labels either way: all labels, the question and the fi
 
 Use the laptop microphone or a wired/USB microphone. A Bluetooth headset's own microphone switches Windows to a low-quality call mode.
 
-## Tests
+</details>
+
+## ✅ Tests
 
 ```
 .venv\Scripts\python -m pytest tests            238 tests, about 3 seconds
@@ -338,6 +432,9 @@ What the unit tests cover:
 - **Commands**: every command exact and fuzzy, "please" and "kolam" dropped, line numbers as words, digits, ordinals and mishearings; long utterances and near-misses such as "one" and "top" are not commands.
 - **State machine**: the whole flow; pads in every state; long utterances with a command word are dictation in Answering; yes / no confirms for submit, start again and delete, and that anything but yes cancels; change and delete line; ambiguity question and its three replies; fallback logging; hash, time, help, volume and rate.
 - Plate validation, audit log and results.csv, serial parsing, the fake-board socket test, the voice-activity gate, the tuning helper.
+
+<details>
+<summary><b>📜 Full dry run output, unedited (about 200 lines)</b></summary>
 
 ### Dry run output
 
@@ -561,7 +658,9 @@ answer_transcript    'R two and R three are in parallel so R two times R three a
 52 of 52 checks passed.
 ```
 
-## Known limits
+</details>
+
+## ⚠️ Known limits
 
 - **No real hardware yet.** See the status table. The first hour with the board should go to wiring, `tune.py`, and checking that each pad reports its own number.
 - **No human voice yet.** Speech recognition was measured on synthetic speech, which is cleaner than a person at a laptop microphone. Accents, quiet speech and room noise will cost accuracy. Run `check_audio.py` and one full practice session with the real speaker before filming.
@@ -581,7 +680,7 @@ answer_transcript    'R two and R three are in parallel so R two times R three a
 - **Start-up takes a few seconds** while the models load and the labels are prepared.
 - **Windows only** as written (sound devices, DPI handling, run.bat).
 
-## Layout
+## 🗂️ Layout
 
 ```
 app\run.py              the station
@@ -595,5 +694,6 @@ app\kolam\              gestures, machine, controller, listener, stt, tts, ui, s
 firmware\kolam_pads\    the sketch
 firmware\host_test\     PC test of the sketch against a simulated MPR121
 plates\                 plate files
+docs\                   the two animated pictures in this page
 tests\                  unit tests and the sample plate
 ```
