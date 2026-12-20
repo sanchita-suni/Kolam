@@ -89,10 +89,10 @@ Read this before relying on anything.
 | Whole flow on the real board with a human voice | Run once from question to submitted answer, with the audit log written: ESP32-S3 touch pins, foil pads under the printed plate, commands and answer spoken by a person (a sighted tester wearing a blindfold). **One tester, one plate, no blind users yet** |
 | Gesture detector, state machine, command grammar, answer formatter and its safety check, plate loading, audit log | Unit tested, 238 tests pass |
 | Whole voice-controlled flow with the simulator | Scripted dry run passes, 52 of 52 (output below), with the spoken text injected in place of the microphone. The same script with synthetic speech played through the real push-to-talk listener and Whisper (`dryrun.py --audio`) passed 53 of 53; in one of two runs Whisper heard "Start answer" as "Tartanser" and the fuzzy match still took it as the command. No human |
-| Camera window | Run through a whole session with simulated key presses (talk key, pads, F2 and Esc confirms, `--keys`) with no errors, and the text of the LISTENING banner and the ANSWER and TRANSCRIPT panels was read back from the widgets. **Nobody has looked at the new layout on a screen** |
-| Microphone and speaker | Opened on this laptop; `check_audio.py` spoke through the default output and recorded 4 s from the default microphone without errors. Nobody was speaking, so nothing was transcribed. Nobody listened to confirm the sound was audible |
+| Camera window | Run through a whole session with simulated key presses (talk key, pads, F2 and Esc confirms, `--keys`) with no errors, and the text of the LISTENING banner and the ANSWER and TRANSCRIPT panels was read back from the widgets. The window was on screen for the one real-board session (first row). Nobody has gone through the layout item by item or at other screen sizes |
+| Microphone and speaker | Opened on this laptop; `check_audio.py` spoke through the default output and recorded 4 s from the default microphone without errors. In the one real-board session (first row) a person spoke into the laptop microphone and listened to the spoken replies. Only this laptop's default microphone and output were used |
 | Speech to text | Measured on the GPU with synthetic speech. With a human voice: one full session by one tester (first row). No accuracy figures for human speech, and no other voices, accents or rooms |
-| Earcons, louder / softer, faster / slower | Code paths run in the dry run with sound going nowhere. **Nobody has heard them** |
+| Earcons, louder / softer, faster / slower | Code paths run in the dry run with sound going nowhere. The earcons played during the one real-board session (first row). **Louder / softer and faster / slower have not been confirmed by ear** |
 | Firmware | Compiles for Uno + MPR121, ESP32 + MPR121 and ESP32 touch pins. Its logic passes 33 checks on a PC against a simulated MPR121. Run on one real board, an ESP32-S3 on its own touch pins. **The MPR121 builds have never run on a real board** |
 | Serial path in the app | Tested against a fake board over a local socket (events, CAL, unplug, reconnect). Used with the real ESP32-S3 for the full session in the first row. Unplug and reconnect not tried on real hardware |
 | Thresholds through 3 mm PLA | **Tuned once** on the real plate with the ESP32-S3: touch 2500, release 1250 on every pad. The margins are thin: pressing one pad moved another by up to 2320, and the weakest real touch measured 2810. Other plates, wiring or rooms need tuning again (see Tuning) |
@@ -313,6 +313,14 @@ The MPR121 chip is a 3.3 V part. Power it from 3.3 V. On a 5 V Arduino, only use
 
 GPIO 2 drives the on-board LED on many dev boards, which makes that pad less sensitive. GPIO 12 and 15 are boot-strap pins: a bare pad on them is fine, but do not add pull-up resistors. Change `PAD_TO_GPIO` if you wire it differently.
 
+### Wiring C: ESP32-S3 touch pins (the board this was tested on)
+
+| Pad | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| GPIO | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+
+Every pin in `PAD_TO_GPIO` must have a pad wired to it: on the S3 one unconnected touch pin never finishes measuring and freezes the readings of all nine. An S3 dev board has two USB sockets. On the native USB socket, build with "USB CDC On Boot" enabled; on the UART socket, build with it disabled. With the wrong setting the upload works but the board is silent.
+
 ### Flashing
 
 Open the sketch in the Arduino IDE, pick the board and port, upload. Serial is 115200 baud. Keep hands off the plate while it boots: it measures the untouched baseline then.
@@ -335,7 +343,9 @@ Open the sketch in the Arduino IDE, pick the board and port, upload. Serial is 1
 
 ## 🎚️ Tuning thresholds through the plate
 
-Every threshold is a constant at the top of the sketch. The defaults are guesses; 3 mm of PLA makes the signal small, so expect to change them.
+Every threshold is a constant at the top of the sketch. The ESP32-S3 values (touch 2500, release 1250) were tuned once on one plate; the others are guesses. 3 mm of PLA makes the signal small, so expect to change them.
+
+The quickest way is `.venv\Scripts\python app\tune.py --guided --port COM5`: it asks for each pad in turn and prints that pad's own delta and the largest delta on any other pad while it was held. Pick a touch threshold between the two, release at half of it, upload, then run `app\tune.py --verify --port COM5` for a pass/fail table. The steps below are the manual way.
 
 1. Flash the board, mount the plate, close the Arduino serial monitor.
 2. Run `.venv\Scripts\python app\tune.py` (add `--port COM5` if it cannot find the board).
@@ -663,7 +673,7 @@ answer_transcript    'R two and R three are in parallel so R two times R three a
 
 ## ⚠️ Known limits
 
-- **No real hardware yet.** See the status table. The first hour with the board should go to wiring, `tune.py`, and checking that each pad reports its own number.
+- **One real board so far.** One ESP32-S3 on its own touch pins, one plate, thresholds tuned once with thin margins (see the status table). The MPR121 builds have never run on hardware. With a new board or plate, the first hour should go to wiring, `tune.py --guided`, and `tune.py --verify` to check that each pad reports its own number.
 - **One human voice so far.** The full flow has run with one person speaking (a sighted tester wearing a blindfold), on one plate. No blind users have tried it yet. Speech recognition accuracy was only measured on synthetic speech, which is cleaner than a person at a laptop microphone; accents, quiet speech and room noise will cost accuracy. Run `check_audio.py` and one full practice session with each new speaker.
 - **Whisper is not a perfect verbatim recorder.** It tends to drop "um", stutters and false starts, and it chooses the punctuation. The transcript is stored exactly as Whisper gave it, but Whisper itself can smooth speech.
 - **The first 0.2 s after the talk key goes down is not recorded,** so that the "microphone on" tone is not in the recording. A student who speaks before the tone ends loses the start of the first word. Wait for the tone. (`TALK_SKIP_S` in config.py.)
