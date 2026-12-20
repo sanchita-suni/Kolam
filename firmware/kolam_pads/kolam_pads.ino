@@ -41,8 +41,8 @@ const int16_t RELEASE_THRESHOLD[9] = {4, 4, 4, 4, 4, 4, 4, 4, 4};
 const int16_t TOUCH_THRESHOLD[9]   = {6, 6, 6, 6, 6, 6, 6, 6, 6};
 const int16_t RELEASE_THRESHOLD[9] = {3, 3, 3, 3, 3, 3, 3, 3, 3};
 #else                                              // ESP32-S3 / S2: readings are in the tens of thousands
-const int16_t TOUCH_THRESHOLD[9]   = {800, 800, 800, 800, 800, 800, 800, 800, 800};
-const int16_t RELEASE_THRESHOLD[9] = {400, 400, 400, 400, 400, 400, 400, 400, 400};
+const int16_t TOUCH_THRESHOLD[9]   = {2500, 2500, 2500, 2500, 2500, 2500, 2500, 2500, 2500};
+const int16_t RELEASE_THRESHOLD[9] = {1250, 1250, 1250, 1250, 1250, 1250, 1250, 1250, 1250};
 #endif
 
 const uint8_t  DEBOUNCE_TOUCH_SAMPLES   = 3;    // samples in a row above threshold = touch
@@ -66,7 +66,7 @@ const uint8_t MPR121_VDD_TENTHS   = 33;         // supply voltage x10 (3.3 V -> 
 #if defined(CONFIG_IDF_TARGET_ESP32)
 const uint8_t PAD_TO_GPIO[9] = {4, 15, 13, 12, 14, 27, 33, 32, 2};     // original ESP32
 #else
-const uint8_t PAD_TO_GPIO[9] = {1, 2, 4, 5, 6, 7, 8, 9, 10};           // ESP32-S3: touch pins are GPIO 1..14
+const uint8_t PAD_TO_GPIO[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};            // ESP32-S3: touch pins are GPIO 1..14
 #endif
 // Which way the numbers move when a finger arrives: -1 = they fall, +1 = they
 // rise, 0 = pick automatically (falls on the original ESP32, rises on S2/S3).
