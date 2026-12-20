@@ -8,7 +8,7 @@
   <img alt="Fully offline" src="https://img.shields.io/badge/cloud-none-2ea043">
   <img alt="No language model in the formatter" src="https://img.shields.io/badge/formatter-rules%2C%20no%20LLM-f2cc60">
   <img alt="238 unit tests pass" src="https://img.shields.io/badge/unit%20tests-238%20pass-2ea043">
-  <img alt="Not yet tried on the real board or with a human voice" src="https://img.shields.io/badge/real%20board%20%26%20human%20voice-not%20yet%20tried-da3633">
+  <img alt="Tested on the real board with a human voice" src="https://img.shields.io/badge/real%20board%20%26%20human%20voice-tested-2ea043">
 </p>
 
 # Kolam
@@ -17,7 +17,7 @@
 
 A student who cannot see the page puts their hands on a 3D-printed plate. Nine capacitive pads sit under the plate in a 3x3 grid. A deliberate gesture on a part of the diagram speaks its name. The student has exactly two inputs: the pads, and one talk key (hold Space to talk, release to stop). Everything else is done by voice: hearing the question, dictating the answer line by line, changing a line, and submitting. Each answer line is kept twice: the transcript word for word, and an exam-format version (R₂, ×, Ω, brackets) made from it by fixed rules that change notation and layout only. Everything is logged.
 
-Author: Sanchita Sunil
+Team: Sanchita Sunil and Tanisha Mathur
 
 ## ✋ 🎙️ 📝 The idea in three moves
 
@@ -86,16 +86,17 @@ Read this before relying on anything.
 
 | Part | Status |
 |---|---|
+| Whole flow on the real board with a human voice | Run once from question to submitted answer, with the audit log written: ESP32-S3 touch pins, foil pads under the printed plate, commands and answer spoken by a person (a sighted tester wearing a blindfold). **One tester, one plate, no blind users yet** |
 | Gesture detector, state machine, command grammar, answer formatter and its safety check, plate loading, audit log | Unit tested, 238 tests pass |
 | Whole voice-controlled flow with the simulator | Scripted dry run passes, 52 of 52 (output below), with the spoken text injected in place of the microphone. The same script with synthetic speech played through the real push-to-talk listener and Whisper (`dryrun.py --audio`) passed 53 of 53; in one of two runs Whisper heard "Start answer" as "Tartanser" and the fuzzy match still took it as the command. No human |
 | Camera window | Run through a whole session with simulated key presses (talk key, pads, F2 and Esc confirms, `--keys`) with no errors, and the text of the LISTENING banner and the ANSWER and TRANSCRIPT panels was read back from the widgets. **Nobody has looked at the new layout on a screen** |
 | Microphone and speaker | Opened on this laptop; `check_audio.py` spoke through the default output and recorded 4 s from the default microphone without errors. Nobody was speaking, so nothing was transcribed. Nobody listened to confirm the sound was audible |
-| Speech to text | Measured on the GPU with synthetic speech. **Not tested with a human voice**, so neither are the commands or the formatter on real speech |
+| Speech to text | Measured on the GPU with synthetic speech. With a human voice: one full session by one tester (first row). No accuracy figures for human speech, and no other voices, accents or rooms |
 | Earcons, louder / softer, faster / slower | Code paths run in the dry run with sound going nowhere. **Nobody has heard them** |
-| Firmware | Compiles for Uno + MPR121, ESP32 + MPR121 and ESP32 touch pins. Its logic passes 33 checks on a PC against a simulated MPR121. **Never run on a real board** |
-| Serial path in the app | Tested against a fake board over a local socket (events, CAL, unplug, reconnect). **Never run against real hardware** |
-| Thresholds through 3 mm PLA | **Starting guesses.** They must be tuned on the real plate (see Tuning) |
-| `app/tune.py` | Parsing and threshold suggestion unit tested. **Never run against a board** |
+| Firmware | Compiles for Uno + MPR121, ESP32 + MPR121 and ESP32 touch pins. Its logic passes 33 checks on a PC against a simulated MPR121. Run on one real board, an ESP32-S3 on its own touch pins. **The MPR121 builds have never run on a real board** |
+| Serial path in the app | Tested against a fake board over a local socket (events, CAL, unplug, reconnect). Used with the real ESP32-S3 for the full session in the first row. Unplug and reconnect not tried on real hardware |
+| Thresholds through 3 mm PLA | **Tuned once** on the real plate with the ESP32-S3: touch 2500, release 1250 on every pad. The margins are thin: pressing one pad moved another by up to 2320, and the weakest real touch measured 2810. Other plates, wiring or rooms need tuning again (see Tuning) |
+| `app/tune.py` | Parsing and threshold suggestion unit tested. The `--guided` and `--verify` modes were run against the real board: verify reported the right pad for 8 of 9 on the first run and 9 of 9 on the second. Those two modes have no unit tests |
 | The real plate file | `plates/kolam_plate1_circuit.json` loads and was used for the window run. The dry run and the tests use `tests/fixtures/sample_plate.json`, a made-up stand-in |
 
 ## ⚙️ Setup (once)
@@ -663,7 +664,7 @@ answer_transcript    'R two and R three are in parallel so R two times R three a
 ## ⚠️ Known limits
 
 - **No real hardware yet.** See the status table. The first hour with the board should go to wiring, `tune.py`, and checking that each pad reports its own number.
-- **No human voice yet.** Speech recognition was measured on synthetic speech, which is cleaner than a person at a laptop microphone. Accents, quiet speech and room noise will cost accuracy. Run `check_audio.py` and one full practice session with the real speaker before filming.
+- **One human voice so far.** The full flow has run with one person speaking (a sighted tester wearing a blindfold), on one plate. No blind users have tried it yet. Speech recognition accuracy was only measured on synthetic speech, which is cleaner than a person at a laptop microphone; accents, quiet speech and room noise will cost accuracy. Run `check_audio.py` and one full practice session with each new speaker.
 - **Whisper is not a perfect verbatim recorder.** It tends to drop "um", stutters and false starts, and it chooses the punctuation. The transcript is stored exactly as Whisper gave it, but Whisper itself can smooth speech.
 - **The first 0.2 s after the talk key goes down is not recorded,** so that the "microphone on" tone is not in the recording. A student who speaks before the tone ends loses the start of the first word. Wait for the tone. (`TALK_SKIP_S` in config.py.)
 - **The formatter depends on how Whisper spells things.** It was built against the spellings seen so far ("R two", "R-two", "R1"). Lower-case single letters ("a plus b") are not treated as symbols, and a capital "A" or "I" counts as a symbol only next to an operator. Anything it does not recognise is left as words, which is safe but less tidy.
